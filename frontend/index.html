@@ -378,8 +378,13 @@ function pixKey(a){const k=String(a.key||'').trim();
 function crc16(t){let c=0xFFFF;for(let i=0;i<t.length;i++){c^=t.charCodeAt(i)<<8;for(let j=0;j<8;j++)c=c&0x8000?((c<<1)^0x1021)&0xFFFF:(c<<1)&0xFFFF;}return c.toString(16).toUpperCase().padStart(4,'0');}
 function pixPayload(a,cents){const f=(id,v)=>id+p2(v.length)+v;
   const mai=f('00','br.gov.bcb.pix')+f('01',pixKey(a));
-  let p=f('00','01')+f('26',mai)+f('52','0000')+f('53','986')+(cents>0?f('54',(cents/100).toFixed(2)):'')+f('58','BR')+f('59',asciiUp(a.name,25)||'ESTOQUE DA VALERIA')+f('60',asciiUp(a.city||'BELFORD ROXO',15))+f('62',f('05','***'))+'6304';
+  let p=f('00','01')+f('26',mai)+f('52','0000')+f('53','986')+(cents>0?f('54',(cents/100).toFixed(2)):'')+f('58','BR')+f('59',asciiUp(a.name,25)||'ESTOQUE DA VALERIA')+f('60',asciiUp(a.city||'BELFORD ROXO',15))+f('62',f('05','ESTOQUEVALERIA'))+'6304';
   return p+crc16(p);}
+async function pixQR(el,code){const box=typeof el==='string'?$(el):el;if(!box)return;
+  try{if(!window.qrcode)await loadScript('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js');
+    const q=qrcode(0,'M');q.addData(code);q.make();box.innerHTML=q.createSvgTag({cellSize:6,margin:2,scalable:true});
+    const sv=box.querySelector('svg');if(sv){sv.style.width='220px';sv.style.height='220px';}}
+  catch(e){box.textContent='Sem internet para gerar o QR code';}}
 const PIX_T={cpf:'CPF',cnpj:'CNPJ',telefone:'Celular',email:'E-mail',aleatoria:'Chave aleatória'};
 function pixValid(type,k){const d=onlyDigits(k);
   if(type==='cpf')return d.length===11;if(type==='cnpj')return d.length===14;if(type==='telefone')return d.length>=10&&d.length<=13;
@@ -952,7 +957,7 @@ S.cobrancas=()=>{const L=cobrList();
   <div class="mut" style="font-size:12px;padding:14px 16px;line-height:1.5">A cobrança vai no dia do vencimento, com 3 dias e com 10 dias de atraso. Depois disso a cliente fica só na lista de atrasadas.${L.off?` ${L.off} cliente${L.off>1?'s':''} com atraso marcada${L.off>1?'s':''} como “não cobrar”.`:''}</div>
   <div style="height:40px"></div></div>`;};
 S.pix=()=>`${hdr('Contas Pix')}<div class="body">
-  ${DB.pix.length?DB.pix.map(a=>`<button class="row" onclick="A.pixForm('${a.id}')"><span style="color:var(--pri)">${ic('pix')}</span><div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${PIX_T[a.type]||''}: ${esc(a.key)} · ${DB.clients.filter(c=>c.pixAcc===a.id).length} cliente(s)</div></div><span class="chev">${ic('pencil',20)}</span></button>`).join(''):`<div class="empty">Nenhuma chave cadastrada</div>`}
+  ${DB.pix.length?DB.pix.map(a=>`<button class="row" onclick="A.pixForm('${a.id}')"><span style="color:var(--pri)">${ic('pix')}</span><div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${PIX_T[a.type]||''}: ${esc(a.key)} · ${DB.clients.filter(c=>c.pixAcc===a.id).length} cliente(s)</div></div><span class="chev">${ic('pencil',20)}</span></button><div style="padding:0 16px 10px;background:#fff;margin-top:-1px"><button class="btn out" style="height:38px;font-size:13px" onclick="A.pixTest('${a.id}')">Testar chave (QR code)</button></div>`).join(''):`<div class="empty">Nenhuma chave cadastrada</div>`}
   <div class="mut" style="font-size:12.5px;padding:14px 16px;line-height:1.5">Na primeira cobrança de cada cliente você escolhe em nome de quem vai o Pix; a escolha fica salva no cadastro dela (dá pra trocar em Editar cliente).</div>
   <div style="height:90px"></div></div><button class="fab" onclick="A.pixForm()">${ic('plus',28,2.4)}</button>`;
 
@@ -973,7 +978,11 @@ const A={
   pixStep(cid,pid,cents){const c=cli(cid),a=DB.pix.find(x=>x.id===pid);if(!c||!a)return;window.__pixCode=pixPayload(a,cents);
     sheet(`<div style="padding:4px 16px 6px;font-weight:600">Agora mande o código Pix</div><div class="mut" style="padding:0 16px 12px;font-size:12.5px">Volte aqui depois de enviar a primeira mensagem. O código vai sozinho numa mensagem, pra cliente copiar e colar no banco.</div>
       <div style="padding:0 16px 14px"><button class="btn" onclick="openLink('https://wa.me/55${onlyDigits(c.phone)}?text='+encodeURIComponent(window.__pixCode));A.back()">${ic('wa')} Mandar código Pix (${brl(cents)})</button>
-      <button class="btn out" style="margin-top:10px" onclick="navigator.clipboard.writeText(window.__pixCode).then(()=>toast('Código copiado'),()=>toast('Não consegui copiar'))">Copiar código</button></div>`);},
+      <button class="btn out" style="margin-top:10px" onclick="navigator.clipboard.writeText(window.__pixCode).then(()=>toast('Código copiado'),()=>toast('Não consegui copiar'))">Copiar código</button>
+      <div class="mut" style="font-size:12px;text-align:center;margin-top:12px">Se a cliente estiver na loja, ela pode ler este QR code:</div><div id="pixqr" style="display:grid;place-items:center;min-height:60px"></div></div>`);pixQR('#pixqr',window.__pixCode);},
+  pixTest(id){const a=DB.pix.find(x=>x.id===id);if(!a)return;const code=pixPayload(a,1);window.__pixCode=code;
+    sheet(`<div style="padding:4px 16px 6px;font-weight:600">Testar chave de ${esc(a.name)}</div><div class="mut" style="padding:0 16px 8px;font-size:12.5px;line-height:1.45">Abra o app do banco em <b>Pix › Ler QR code</b> e aponte pra cá. Se aparecer o nome do titular e R$ 0,01, a chave está certa (não precisa pagar). Se der erro, essa chave não está cadastrada como Pix no banco.</div>
+      <div id="pixqr" style="display:grid;place-items:center;min-height:60px"></div><div style="padding:8px 16px 14px"><button class="btn out" onclick="navigator.clipboard.writeText(window.__pixCode).then(()=>toast('Código copiado'),()=>toast('Não consegui copiar'))">Copiar código de teste</button></div>`);pixQR('#pixqr',code);},
   pixForm(id){const a=id?DB.pix.find(x=>x.id===id):{name:'',type:'cpf',key:'',city:'BELFORD ROXO'};
     formModal(id?'Editar chave Pix':'Nova chave Pix',`<label class="fld"><span>Nome do titular (como está no banco)</span><input id="xn" value="${esc(a.name)}" autocomplete="off"></label>
     <label class="fld"><span>Tipo de chave</span><select id="xt">${Object.keys(PIX_T).map(k=>`<option value="${k}" ${a.type===k?'selected':''}>${PIX_T[k]}</option>`).join('')}</select></label>
