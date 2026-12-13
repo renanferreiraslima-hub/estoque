@@ -263,6 +263,7 @@ const T={
  rot:{t:'rotinas',to:x=>({id:x.id,contas:x.accs||{},cobrancas_em:x.cobrAt?new Date(x.cobrAt).toISOString():null,concluida_em:x.doneAt?new Date(x.doneAt).toISOString():null,por:x.by||null}),
    from:r=>({id:r.id,accs:r.contas||{},cobrAt:r.cobrancas_em?+new Date(r.cobrancas_em):0,doneAt:r.concluida_em?+new Date(r.concluida_em):0,by:r.por||''})}
 };
+const APP_VER=14;
 const ORDER=['clients','products','pix','accs','sales','moves','cobr','rot'];
 const norm1=(k,o)=>JSON.stringify(T[k].to(o));
 let SYNC={snap:{},out:[]};
@@ -585,7 +586,7 @@ function gerenciar(){
   <div class="body"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px">
   ${tile('cashreg','Controle de caixa',"A.push('caixa')")}${tile('book','Contas de clientes (fiado)',"A.push('fiado')")}
   ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}${tile('print','Impressora',"A.push('impressora')")}${tile('box','Importar dados',"A.push('importar')")}${tile('wa','Cobranças',"A.push('cobrancas')")}${tile('pix','Contas Pix',"A.push('pix')")}${tile('check','Rotina do dia',"A.push('rotina')")}${tile('book','Contas conferidas',"A.push('contas')")}</div>
-  <div class="card" style="padding:14px 16px;margin-top:0"><div class="mut sync" style="font-size:13px">${syncText()}</div>
+  <div class="card" style="padding:14px 16px;margin-top:0"><div class="mut sync" style="font-size:13px">${syncText()}</div><div class="mut" style="font-size:11.5px;margin-top:4px">Versão ${APP_VER}</div>
   ${CLOUD&&session?`<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><span style="font-size:13px">${esc(session.user.email||'')}</span><button class="lnk" onclick="A.logout()">Sair</button></div>`:''}</div></div>${bnav()}`;
 }
 function produtos(){
@@ -1116,8 +1117,8 @@ const A={
       <div style="padding:0 16px 14px"><button class="btn" onclick="openLink('https://wa.me/55${onlyDigits(c.phone)}?text='+encodeURIComponent(window.__pixCode));A.back()">${ic('wa')} Mandar código Pix</button>
       <button class="btn out" style="margin-top:10px" onclick="navigator.clipboard.writeText(window.__pixCode).then(()=>toast('Código copiado'),()=>toast('Não consegui copiar'))">Copiar código</button>
       <div class="mut" style="font-size:12px;text-align:center;margin-top:12px">Se a cliente estiver na loja, ela pode ler este QR code:</div><div id="pixqr" style="display:grid;place-items:center;min-height:60px"></div></div>`);pixQR('#pixqr',window.__pixCode);},
-  pixTest(id){const a=DB.pix.find(x=>x.id===id);if(!a)return;const code=pixPayload(a,1);window.__pixCode=code;
-    sheet(`<div style="padding:4px 16px 6px;font-weight:600">Testar chave de ${esc(a.name)}</div><div class="mut" style="padding:0 16px 8px;font-size:12.5px;line-height:1.45">Abra o app do banco em <b>Pix › Ler QR code</b> e aponte pra cá. Se aparecer o nome do titular e R$ 0,01, a chave está certa (não precisa pagar). Se der erro, essa chave não está cadastrada como Pix no banco.</div>
+  pixTest(id){const a=DB.pix.find(x=>x.id===id);if(!a)return;const code=pixPayload(a,0);window.__pixCode=code;
+    sheet(`<div style="padding:4px 16px 6px;font-weight:600">Testar chave de ${esc(a.name)}</div><div class="mut" style="padding:0 16px 8px;font-size:12.5px;line-height:1.45">Abra o app do banco em <b>Pix › Ler QR code</b> e aponte pra cá. Se aparecer o nome do titular pedindo pra digitar o valor, a chave está certa (não precisa pagar). Se der erro, essa chave não está cadastrada como Pix no banco.</div>
       <div id="pixqr" style="display:grid;place-items:center;min-height:60px"></div><div style="padding:8px 16px 14px"><button class="btn out" onclick="navigator.clipboard.writeText(window.__pixCode).then(()=>toast('Código copiado'),()=>toast('Não consegui copiar'))">Copiar código de teste</button></div>`);pixQR('#pixqr',code);},
   pixForm(id){const a=id?DB.pix.find(x=>x.id===id):{name:'',type:'cpf',key:'',city:'BELFORD ROXO'};
     formModal(id?'Editar chave Pix':'Nova chave Pix',`<label class="fld"><span>Nome do titular (como está no banco)</span><input id="xn" value="${esc(a.name)}" autocomplete="off"></label>
