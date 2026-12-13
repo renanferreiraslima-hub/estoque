@@ -238,8 +238,8 @@ if(!DB)DB=CLOUD?{products:[],clients:[],sales:[],moves:[],v:2}:seed();
 const T={
  products:{t:'produtos',to:p=>({id:p.id,nome:p.name,preco:p.price|0,categoria:p.cat||'Outros',estoque:p.stock===''||p.stock==null?null:p.stock|0,codigo:p.code||''}),
    from:r=>({id:r.id,name:r.nome,price:r.preco,cat:r.categoria,stock:r.estoque??'',code:r.codigo||''})},
- clients:{t:'clientes',to:c=>({id:c.id,nome:c.name,telefone:c.phone||'',dia_vencimento:parseInt(c.due)||null,email:c.email||''}),
-   from:r=>({id:r.id,name:r.nome,phone:r.telefone||'',due:r.dia_vencimento||'',email:r.email||''})},
+ clients:{t:'clientes',to:c=>({id:c.id,nome:c.name,telefone:c.phone||'',dia_vencimento:parseInt(c.due)||null,vencimento_tipo:c.dueType==='util'?'util':'dia',email:c.email||''}),
+   from:r=>({id:r.id,name:r.nome,phone:r.telefone||'',due:r.dia_vencimento||'',dueType:r.vencimento_tipo==='util'?'util':'dia',email:r.email||''})},
  sales:{t:'vendas',to:s=>({id:s.id,data:new Date(s.date).toISOString(),itens:s.items,subtotal:s.sub|0,desconto:s.disc|0,taxa:s.fee|0,total:s.total|0,pagamentos:s.pays,cliente_id:s.clientId||null,cancelada:!!s.cancel}),
    from:r=>({id:r.id,date:+new Date(r.data),items:r.itens||[],sub:r.subtotal,disc:r.desconto,fee:r.taxa,total:r.total,pays:r.pagamentos||[],clientId:r.cliente_id,cancel:!!r.cancelada})},
  moves:{t:'fiado_lancamentos',to:m=>({id:m.id,cliente_id:m.clientId,tipo:m.type,valor:m.amount|0,data:new Date(m.date).toISOString(),forma:m.method||'',venda_id:m.saleId||null,parcelas:m.parcels||null,obs:m.obs||''}),
@@ -337,8 +337,20 @@ const toISO=d=>`${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`;
 const fromISO=s=>new Date(s+'T12:00');
 const fShort=s=>{const d=fromISO(s);return `${p2(d.getDate())}/${p2(d.getMonth()+1)}/${d.getFullYear()}`};
 /* datas padrão: próximo dia de vencimento do cadastro depois de hoje, depois mês a mês */
-function dueDates(dueDay,n){const t=new Date();dueDay=parseInt(dueDay)||t.getDate();let m=t.getMonth()+(dueDay<=t.getDate()?1:0);const out=[];
-  for(let i=0;i<n;i++){const mm=m+i,yy=t.getFullYear()+Math.floor(mm/12),m2=mm%12;out.push(toISO(new Date(yy,m2,Math.min(dueDay,daysIn(yy,m2)))));}return out;}
+/* feriados nacionais + estaduais do RJ (São Jorge); Sexta-feira Santa móvel */
+const HOL_FIXED=['01-01','04-21','04-23','05-01','09-07','10-12','11-02','11-15','11-20','12-25'];
+function easter(y){const a=y%19,b=Math.floor(y/100),c=y%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),g=Math.floor((b-f+1)/3),h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451),mo=Math.floor((h+l-7*m+114)/31),da=((h+l-7*m+114)%31)+1;return new Date(y,mo-1,da);}
+function isHoliday(d){if(HOL_FIXED.includes(p2(d.getMonth()+1)+'-'+p2(d.getDate())))return true;const gf=easter(d.getFullYear());gf.setDate(gf.getDate()-2);return d.getMonth()===gf.getMonth()&&d.getDate()===gf.getDate();}
+/* dia útil como no pagamento de salário (CLT): sábado conta; domingo e feriado não */
+function nthBusinessDay(y,m,k){const d=new Date(y,m,1);let c=0;while(d.getMonth()===m){if(d.getDay()!==0&&!isHoliday(d)){c++;if(c===k)return new Date(d);}d.setDate(d.getDate()+1);}return new Date(y,m+1,0);}
+/* datas padrão: próximo vencimento do cadastro depois de hoje, depois mês a mês */
+function dueDates(spec,n){const t=new Date();t.setHours(0,0,0,0);
+  const c=spec&&typeof spec==='object'?spec:{due:spec,dueType:'dia'},util=c.dueType==='util',k=parseInt(c.due)||(util?5:t.getDate());
+  const at=(y,m)=>util?nthBusinessDay(y,m,k):new Date(y,m,Math.min(k,daysIn(y,m)));
+  let m=t.getMonth()+(at(t.getFullYear(),t.getMonth())<=t?1:0);const out=[];
+  for(let i=0;i<n;i++){const mm=m+i,yy=t.getFullYear()+Math.floor(mm/12),m2=mm%12;out.push(toISO(at(yy,m2)));}return out;}
+const dueLabel=c=>!c?'':c.dueType==='util'?`${c.due||5}º dia útil`:c.due?`dia ${c.due}`:'';
+const dueLong=c=>!c?'':c.dueType==='util'?`${c.due||5}º dia útil de cada mês`:c.due?`todo dia ${c.due}`:'';
 function splitAmount(total,n){const b=Math.floor(total/n),r=total-b*n;return Array.from({length:n},(_,i)=>b+(i===0?r:0));}
 /* parcelas do cliente: pagamentos abatem as parcelas mais antigas primeiro */
 function parcelsOf(clientId,upTo=Infinity){
@@ -387,7 +399,10 @@ function render(){
   $('#app').innerHTML=top?S[top.n](top.p):root();
   const b=$('.body');if(b&&render.keep){b.scrollTop=st;}render.keep=false;
 }
-function renderModals(){$('#modals').innerHTML=modals.map(m=>m.html()).join('');const f=$('#modals [autofocus]');if(f)setTimeout(()=>f.focus(),50);}
+function renderModals(){const root=$('#modals');
+  while(root.children.length>modals.length)root.lastElementChild.remove();
+  for(let i=root.children.length;i<modals.length;i++){const d=document.createElement('div');d.innerHTML=modals[i].html();root.appendChild(d);
+    const f=d.querySelector('[autofocus]');if(f)setTimeout(()=>f.focus(),50);}}
 const hdr=(title,right='',onBack='A.back()',icon='back')=>`<div class="hdr"><button class="ib" onclick="${onBack}">${ic(icon)}</button><h1>${title}</h1>${right||'<span class="sp"></span>'}</div>`;
 
 /* ================= TELAS RAIZ ================= */
@@ -467,7 +482,7 @@ function gerenciar(){
 }
 function produtos(){
   return `<div class="hdr"><span class="sp"></span><h1>Produtos</h1><span class="sp"></span></div>
-  <div class="search" style="padding-bottom:6px"><input id="q" placeholder="Pesquisar produto ou código" value="${esc(ui.search)}" oninput="ui.search=this.value;$('#plist').innerHTML=prodAdmin()"><button class="ib" style="color:var(--pri)">${ic('search')}</button></div>
+  <div class="search" style="padding-bottom:6px"><input id="q" placeholder="Pesquisar produto ou código" value="${esc(ui.search)}" oninput="ui.search=this.value;$('#plist').innerHTML=prodAdmin()"><button class="ib" style="color:var(--pri)" onclick="$('#q').focus()">${ic('search')}</button><button class="ib" style="color:var(--pri)" onclick="A.scanProd()">${ic('barcode')}</button></div>
   <div class="body" id="plist">${prodAdmin()}</div><button class="fab" style="bottom:80px" onclick="A.prodForm()">${ic('plus',28,2.4)}</button>${bnav()}`;
 }
 function prodAdmin(){
@@ -524,7 +539,7 @@ S.parcelas=()=>{
   return `${hdr('Parcelar fiado')}<div class="body">
   <div style="background:#fff;padding:14px 16px"><div class="mut" style="font-size:13px">Valor no fiado de ${esc(c.name)}</div>
    <div style="display:flex;align-items:baseline;gap:6px;margin-top:6px"><span>R$</span><span style="font-size:32px;font-weight:500">${num(P.amount)}</span></div>
-   <div class="mut" style="font-size:12px;margin-top:4px">${c.due?`Vencimento do cadastro: todo dia ${c.due}`:'Cliente sem dia de vencimento: usei o dia de hoje. Dá pra cadastrar no extrato dela.'}</div></div>
+   <div class="mut" style="font-size:12px;margin-top:4px">${c.due||c.dueType==='util'?`Vencimento do cadastro: ${dueLong(c)}`:'Cliente sem dia de vencimento: usei o dia de hoje. Dá pra cadastrar no extrato dela.'}</div></div>
   <div class="sec" style="display:flex;align-items:center;justify-content:space-between">Número de parcelas
    <span style="display:flex;align-items:center;gap:6px"><button class="ib" style="width:34px;height:34px;background:#fff" onclick="A.pN(${P.n-1})">−</button><b style="min-width:26px;text-align:center;font-size:16px">${P.n}x</b><button class="ib" style="width:34px;height:34px;background:#fff" onclick="A.pN(${P.n+1})">+</button></span></div>
   <div class="chips" style="background:#fff">${chips}</div>
@@ -595,7 +610,7 @@ function fiadoList(){
   if(ui.fSort==='maior')cs.sort((a,b)=>b.s-a.s);
   if(ui.fSort==='venc')cs.sort((a,b)=>(a.c.due||99)-(b.c.due||99));
   if(!cs.length)return `<div class="empty">Nenhum cliente</div>`;
-  return cs.map(({c,s})=>`<button class="row" onclick="A.push('cliente',{id:'${c.id}'})"><div class="grow"><div class="t">${esc(c.name)} ${s>0&&parcelsOf(c.id).some(p=>p.st==='atrasada')?'<span class="st atrasada">Atrasado</span>':''}</div>${ui.fSort==='venc'&&c.due?`<div class="s">Vence dia ${c.due}</div>`:''}</div><span class="money ${s<0?'neg':'pos'}">${ui.hideFiado?'R$ ••••':brl(s)}</span></button>`).join('')+'<div style="height:90px"></div>';
+  return cs.map(({c,s})=>`<button class="row" onclick="A.push('cliente',{id:'${c.id}'})"><div class="grow"><div class="t">${esc(c.name)} ${s>0&&parcelsOf(c.id).some(p=>p.st==='atrasada')?'<span class="st atrasada">Atrasado</span>':''}</div>${ui.fSort==='venc'&&(c.due||c.dueType==='util')?`<div class="s">Vence: ${dueLabel(c)}</div>`:''}</div><span class="money ${s<0?'neg':'pos'}">${ui.hideFiado?'R$ ••••':brl(s)}</span></button>`).join('')+'<div style="height:90px"></div>';
 }
 S.cliente=p=>{
   const c=cli(p.id);if(!c)return '';
@@ -604,7 +619,7 @@ S.cliente=p=>{
   return `<div class="hdr"><button class="ib" onclick="A.back()">${ic('back')}</button><span style="flex:1"></span>
    ${c.phone?`<button class="ib" onclick="A.extrato('${c.id}')" title="Enviar extrato no WhatsApp">${ic('wa')}</button>`:''}<button class="ib" onclick="A.period()">${ic('filter')}</button></div>
   <div class="body"><div class="cli-hd">
-   <div class="ln"><span class="mut">Dia de vencimento</span><span style="display:flex;align-items:center;gap:10px">${c.due||'-'} <button class="ib" style="width:34px;height:34px" onclick="A.cliForm('${c.id}')">${ic('pencil',22)}</button></span></div>
+   <div class="ln"><span class="mut">Vencimento</span><span style="display:flex;align-items:center;gap:10px">${dueLabel(c)||'-'} <button class="ib" style="width:34px;height:34px" onclick="A.cliForm('${c.id}')">${ic('pencil',22)}</button></span></div>
    <div class="ln"><span class="mut">Contato</span><span>${c.phone?fPhone(c.phone):'Não cadastrado'}</span></div>
    <div class="ln" style="justify-content:flex-end;padding-top:0"><span>${c.email?esc(c.email):'E-mail não cadastrado'}</span></div>
    <div class="ln"><span class="mut">Saldo total</span><b>${brl(s)}</b></div>
@@ -667,11 +682,18 @@ function sheet(inner){pushModal({html:()=>`<div class="ov bottom" onclick="if(ev
 function formModal(title,inner,onSave,extra=''){window.__fs=onSave;pushModal({html:()=>`<div class="ov"><div class="dlg"><h3>${title}</h3>${inner}<div class="acts">${extra}<span style="flex:1"></span><button class="lnk" style="color:var(--mut)" onclick="A.back()">Cancelar</button><button class="lnk" onclick="window.__fs()">Salvar</button></div></div></div>`});}
 
 /* ================= SCANNER ================= */
-let scanStream=null,scanLoop=null;
-function stopScan(){try{scanStream&&scanStream.getTracks().forEach(t=>t.stop())}catch(e){}scanStream=null;cancelAnimationFrame(scanLoop);}
+let scanStream=null,scanLoop=null,scanReader=null;
+function stopScan(){try{scanStream&&scanStream.getTracks().forEach(t=>t.stop())}catch(e){}try{scanReader&&scanReader.reset()}catch(e){}scanStream=null;scanReader=null;cancelAnimationFrame(scanLoop);}
+function loadScript(src){return new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=no;document.head.appendChild(s);});}
 async function startScan(onCode){
-  if(!('BarcodeDetector' in window)){toast('Leitor pela câmera não disponível aqui. Use o leitor USB ou digite o código.');$('#q')&&$('#q').focus();return;}
-  pushModal({html:()=>`<div class="ov"><div class="dlg"><h3>Ler código de barras</h3><video class="scan" id="scv" playsinline muted></video><div class="acts"><button class="lnk" onclick="A.back()">Fechar</button></div></div></div>`});
+  if(scanStream||scanReader)return;
+  pushModal({html:()=>`<div class="ov"><div class="dlg"><h3>Ler código de barras</h3><video class="scan" id="scv" playsinline muted></video><div class="mut" style="font-size:12.5px;margin-top:8px">Aponte a câmera para o código, com boa luz.</div><div class="acts"><button class="lnk" onclick="A.back()">Fechar</button></div></div></div>`});
+  if(!('BarcodeDetector' in window)){
+    try{if(!window.ZXing)await loadScript('https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js');
+      scanReader=new ZXing.BrowserMultiFormatReader();
+      await scanReader.decodeFromConstraints({video:{facingMode:'environment'}},'scv',(res)=>{if(res&&scanReader){const code=res.getText();closeModal();onCode(code);}});
+    }catch(e){closeModal();toast('Não consegui abrir a câmera. Digite o código ou use o leitor USB.');}
+    return;}
   try{
     scanStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
     const v=$('#scv');v.srcObject=scanStream;await v.play();
@@ -694,7 +716,7 @@ function parseTable(txt){
 function colIdx(header,names,def){if(!header)return def;const i=header.findIndex(h=>names.some(n=>h.startsWith(n)));return i;}
 function readClients(txt){const {header,rows}=parseTable(txt);
   const iN=colIdx(header,['nome','cliente'],0),iT=colIdx(header,['telefone','contato','celular','whats'],1),iD=colIdx(header,['dia','vencimento'],2),iS=colIdx(header,['saldo','valor','devendo','debito'],3);
-  const seen=new Set();return rows.map(r=>({name:(r[iN]||'').trim(),phone:onlyDigits(r[iT]),due:Math.min(31,Math.max(0,parseInt(r[iD])||0))||'',saldo:iS>=0?parseMoney(r[iS]):0})).filter(x=>x.name&&!seen.has(norm(x.name))&&seen.add(norm(x.name)));}
+  const seen=new Set();return rows.map(r=>({name:(r[iN]||'').trim(),phone:onlyDigits(r[iT]),due:Math.min(31,Math.max(0,parseInt(r[iD])||0))||(/util/.test(norm(r[iD]))?5:''),dueType:/util/.test(norm(r[iD]))?'util':'dia',saldo:iS>=0?parseMoney(r[iS]):0})).filter(x=>x.name&&!seen.has(norm(x.name))&&seen.add(norm(x.name)));}
 function readProducts(txt){const {header,rows}=parseTable(txt);
   const iN=colIdx(header,['nome','produto','descricao'],0),iP=colIdx(header,['preco','valor'],1),iC=colIdx(header,['codigo','cod','barra','ean'],2),iE=colIdx(header,['estoque','qtd','quantidade'],3),iK=colIdx(header,['categoria','grupo'],4);
   const cat=s=>{const n=norm(s);return CATS.find(c=>norm(c)===n)||(n?'Outros':'Moda');};
@@ -704,7 +726,7 @@ function impPreview(kind){
   if(kind==='cli'){const cs=readClients(IMP.cli);if(!cs.length){el.innerHTML='';return;}
     const dup=cs.filter(c=>DB.clients.some(x=>norm(x.name)===norm(c.name))).length,tot=cs.reduce((s,c)=>s+Math.max(0,c.saldo),0);
     el.innerHTML=`<div style="font-size:13px;margin:10px 0 6px"><b>${cs.length}</b> clientes · saldo total <b>${brl(tot)}</b>${dup?` · <span class="neg">${dup} já cadastrados (serão pulados)</span>`:''}</div>`+
-      cs.slice(0,5).map(c=>`<div class="kv" style="padding:4px 0;border-bottom:1px solid var(--line)"><span>${esc(c.name)} <span class="mut">${c.phone?fPhone(c.phone):''}${c.due?' · dia '+c.due:''}</span></span><b class="${c.saldo<0?'pos':''}">${brl(c.saldo)}</b></div>`).join('')+(cs.length>5?`<div class="mut" style="font-size:12px;margin-top:4px">… e mais ${cs.length-5}</div>`:'');}
+      cs.slice(0,5).map(c=>`<div class="kv" style="padding:4px 0;border-bottom:1px solid var(--line)"><span>${esc(c.name)} <span class="mut">${c.phone?fPhone(c.phone):''}${c.due?' · '+dueLabel(c):''}</span></span><b class="${c.saldo<0?'pos':''}">${brl(c.saldo)}</b></div>`).join('')+(cs.length>5?`<div class="mut" style="font-size:12px;margin-top:4px">… e mais ${cs.length-5}</div>`:'');}
   else{const ps=readProducts(IMP.prod);if(!ps.length){el.innerHTML='';return;}
     const dup=ps.filter(p=>DB.products.some(x=>(p.code&&x.code===p.code)||norm(x.name)===norm(p.name))).length;
     el.innerHTML=`<div style="font-size:13px;margin:10px 0 6px"><b>${ps.length}</b> produtos${dup?` · <span class="neg">${dup} já cadastrados (serão pulados)</span>`:''}</div>`+
@@ -886,7 +908,9 @@ const A={
   cat(c){ui.cat=c;$('#plist').innerHTML=prodList();},
   q(v){ui.search=v;$('#plist').innerHTML=prodList();},
   qEnter(){const code=ui.search.trim();const p=DB.products.find(x=>x.code&&x.code===code);if(p){A.pick(p.id);ui.search='';render();}else{const ps=filteredProducts();if(ps.length===1)A.pick(ps[0].id);}},
-  scan(){startScan(code=>{const p=DB.products.find(x=>x.code===code);if(p)A.pick(p.id);else{ui.search=code;render();toast('Código '+code+' não cadastrado');}});},
+  scan(){startScan(code=>{const p=DB.products.find(x=>x.code===code);if(p)A.pick(p.id);else confirmBox('Produto não cadastrado',`O código <b>${esc(code)}</b> não está cadastrado. Cadastrar agora?`,'Cadastrar',()=>A.prodForm(null,code));});},
+  scanProd(){startScan(code=>{const p=DB.products.find(x=>x.code===code);if(p)A.prodForm(p.id);else A.prodForm(null,code);});},
+  scanInto(fid){startScan(code=>{const el=$('#'+fid);if(el)el.value=code;const other=DB.products.find(x=>x.code===code&&x.id!==(el&&el.dataset.pid));if(other)toast('Atenção: esse código já é do produto '+other.name);});},
   tk(k){
     if(k==='+'){const v=parseInt(ui.typed||'0');if(!v)return;addItem({name:'Item avulso',price:v,productId:null});ui.typed='';}
     else if(k==='C')ui.typed='';else if(k==='B')ui.typed=ui.typed.slice(0,-1);
@@ -926,8 +950,8 @@ const A={
     if(ui.split){openKeypad({label:'VALOR EM '+METH[m].toUpperCase(),value:rest,onOk:v=>{if(!v)return;go(Math.min(v,rest));}});}
     else go(t.total);
   },
-  parcelar(amount,cb){const c=cli(ui.clientId);ui.parc={amount,n:1,dates:dueDates(c&&c.due,1),amts:[amount],lock:[],cb};push('parcelas');},
-  pN(n){const P=ui.parc,c=cli(ui.clientId);n=Math.max(1,Math.min(24,n));P.n=n;P.dates=dueDates(c&&c.due,n);P.amts=splitAmount(P.amount,n);P.lock=[];render.keep=true;render();},
+  parcelar(amount,cb){const c=cli(ui.clientId);ui.parc={amount,n:1,dates:dueDates(c,1),amts:[amount],lock:[],cb};push('parcelas');},
+  pN(n){const P=ui.parc,c=cli(ui.clientId);n=Math.max(1,Math.min(24,n));P.n=n;P.dates=dueDates(c,n);P.amts=splitAmount(P.amount,n);P.lock=[];render.keep=true;render();},
   pDate(i,v){if(!v)return;const D=ui.parc.dates;D[i]=v;
     for(let j=i+1;j<D.length;j++){if(D[j]<=D[j-1]){const d=fromISO(D[j-1]),day=d.getDate(),m=d.getMonth()+1,y=d.getFullYear()+Math.floor(m/12),m2=m%12;D[j]=toISO(new Date(y,m2,Math.min(day,daysIn(y,m2))));}}
     render.keep=true;render();},
@@ -963,18 +987,27 @@ const A={
     setTimeout(()=>window.print(),100);},
   fSort(){const o=(k,l)=>`<button class="row" onclick="ui.fSort='${k}';A.back();render()"><div class="grow">${l}</div>${ui.fSort===k?`<span style="color:var(--pri)">${ic('check')}</span>`:''}</button>`;
     sheet(`<div style="padding:4px 16px 10px;font-weight:600">Ordenar por</div>${o('az','Nome (A-Z)')}${o('maior','Maior saldo')}${o('venc','Dia de vencimento')}`);},
-  cliForm(id,fromPicker){const c=id?cli(id):{name:'',phone:'',due:'',email:''};
+  cliForm(id,fromPicker){const c=id?cli(id):{name:'',phone:'',due:'',dueType:'dia',email:''};
     formModal(id?'Editar cliente':'Novo cliente',`<label class="fld"><span>Nome</span><input id="fn" value="${esc(c.name)}" autofocus autocomplete="off"></label>
     <label class="fld"><span>Telefone (WhatsApp)</span><input id="fp" inputmode="tel" value="${esc(fPhone(c.phone))}" placeholder="(21) 9 9999-9999"></label>
-    <label class="fld"><span>Dia de vencimento</span><input id="fd" inputmode="numeric" value="${c.due||''}" placeholder="1 a 31"></label>
+    <div class="fld"><span>Condição de pagamento</span><div style="display:flex;gap:10px;align-items:flex-end">
+     <select id="fdt" style="flex:1" onchange="A.dueHint()"><option value="dia" ${c.dueType!=='util'?'selected':''}>Todo dia do mês</option><option value="util" ${c.dueType==='util'?'selected':''}>Dia útil do mês</option></select>
+     <input id="fd" inputmode="numeric" style="width:72px;text-align:center" value="${c.due||''}" placeholder="dia" oninput="A.dueHint()"></div>
+     <div class="mut" id="fdh" style="font-size:12px;margin-top:6px"></div></div>
     <label class="fld"><span>E-mail</span><input id="fe" inputmode="email" value="${esc(c.email)}"></label>`,()=>{
       const name=$('#fn').value.trim();if(!name){toast('Informe o nome');return;}
-      const due=Math.min(31,Math.max(0,parseInt($('#fd').value)||0))||'';
-      const data={name,phone:onlyDigits($('#fp').value),due,email:$('#fe').value.trim()};
+      const dueType=$('#fdt').value==='util'?'util':'dia';
+      const due=dueType==='util'?Math.min(22,Math.max(1,parseInt($('#fd').value)||5)):(Math.min(31,Math.max(0,parseInt($('#fd').value)||0))||'');
+      const data={name,phone:onlyDigits($('#fp').value),due,dueType,email:$('#fe').value.trim()};
       let cid=id;if(id)Object.assign(c,data);else{cid=uid();DB.clients.push({id:cid,...data});}
       save();closeModal();
       if(fromPicker){A.selClient(cid);}else render();toast(id?'Cliente atualizado':'Cliente cadastrado');
-    },id&&!DB.moves.some(m=>m.clientId===id)?`<button class="lnk" style="color:var(--neg)" onclick="A.delCli('${id}')">Excluir</button>`:'');},
+    },id&&!DB.moves.some(m=>m.clientId===id)?`<button class="lnk" style="color:var(--neg)" onclick="A.delCli('${id}')">Excluir</button>`:'');A.dueHint();},
+  dueHint(){const t=$('#fdt'),d=$('#fd'),h=$('#fdh');if(!t||!h)return;const util=t.value==='util';d.placeholder=util?'5':'dia';
+    const v=parseInt(d.value)||(util?5:0);
+    if(!util&&!v){h.textContent='Ex.: 10 = paga todo dia 10.';return;}
+    const nx=dueDates({due:v,dueType:t.value},2);
+    h.textContent=(util?`${v}º dia útil (sábado conta; domingo e feriado não). `:`Todo dia ${v}. `)+`Próximos: ${fShort(nx[0])} e ${fShort(nx[1])}.`;},
   delCli(id){closeModal();confirmBox('Excluir cliente','Esse cliente não tem movimentações. Excluir?','Excluir',()=>{DB.clients=DB.clients.filter(c=>c.id!==id);save();if(ui.clientId===id)ui.clientId=null;pop();},true);},
   period(){const top=screens[screens.length-1].p;const d0=top.from||isoDay(Date.now()-180*864e5),d1=top.to||isoDay(Date.now());
     formModal('Período',`<label class="fld"><span>Data de início</span><input type="date" id="pf" value="${d0}"></label><label class="fld"><span>Data de término</span><input type="date" id="pt" value="${d1}"></label>`,
@@ -982,7 +1015,7 @@ const A={
   periodClear(){const top=screens[screens.length-1].p;delete top.from;delete top.to;render();},
   extrato(id){const c=cli(id),s=saldo(id);
     const mv=DB.moves.filter(m=>m.clientId===id).sort((a,b)=>b.date-a.date).slice(0,10);
-    let t=`Olá, ${c.name.split(' ')[0]}! Aqui é do *Estoque da Valéria* 💕\n\nSeu saldo atual no fiado: *${brl(s)}*${c.due?`\nVencimento: todo dia ${c.due}`:''}\n\nÚltimas movimentações:\n`+mv.map(m=>`${p2(new Date(m.date).getDate())}/${p2(new Date(m.date).getMonth()+1)} - ${m.type==='venda'?'Compra':'Pagamento'} ${brl(m.amount)}`).join('\n')+`\n\nQualquer dúvida é só chamar!`;
+    let t=`Olá, ${c.name.split(' ')[0]}! Aqui é do *Estoque da Valéria* 💕\n\nSeu saldo atual no fiado: *${brl(s)}*${(c.due||c.dueType==='util')?`\nVencimento: ${dueLong(c)}`:''}\n\nÚltimas movimentações:\n`+mv.map(m=>`${p2(new Date(m.date).getDate())}/${p2(new Date(m.date).getMonth()+1)} - ${m.type==='venda'?'Compra':'Pagamento'} ${brl(m.amount)}`).join('\n')+`\n\nQualquer dúvida é só chamar!`;
     openLink(`https://wa.me/55${onlyDigits(c.phone)}?text=${encodeURIComponent(t)}`,'_blank');},
   mvDetail(mid){const m=DB.moves.find(x=>x.id===mid);if(!m)return;
     if(m.type==='venda'){const s=m.saleId&&DB.sales.find(x=>x.id===m.saleId);
@@ -1011,12 +1044,12 @@ const A={
   cancelSale(id){closeModal();confirmBox('Cancelar venda','A venda sai do relatório, o estoque volta e, se foi no fiado, o valor sai da conta do cliente.','Cancelar venda',()=>{
     const s=DB.sales.find(x=>x.id===id);s.cancel=true;s.items.forEach(i=>{const p=i.productId&&prod(i.productId);if(p&&typeof p.stock==='number')p.stock+=i.qty;});
     DB.moves=DB.moves.filter(m=>m.saleId!==id);save();render();toast('Venda cancelada');},true);},
-  prodForm(id){const p=id?prod(id):{name:ui.search&&!/^\d{6,}$/.test(ui.search)?ui.search:'',price:0,cat:ui.cat||'Moda',stock:'',code:/^\d{6,}$/.test(ui.search)?ui.search:''};
+  prodForm(id,scanned){const p=id?prod(id):{name:!scanned&&ui.search&&!/^\d{6,}$/.test(ui.search)?ui.search:'',price:0,cat:ui.cat||'Moda',stock:'',code:scanned||(/^\d{6,}$/.test(ui.search)?ui.search:'')};
     formModal(id?'Editar produto':'Cadastrar produto',`<label class="fld"><span>Nome</span><input id="pn" value="${esc(p.name)}" autofocus autocomplete="off"></label>
     <label class="fld"><span>Preço (deixe 0 para informar na hora da venda)</span><input id="pp" inputmode="decimal" value="${p.price?num(p.price):''}" placeholder="0,00"></label>
     <label class="fld"><span>Categoria</span><select id="pc">${CATS.map(c=>`<option ${p.cat===c?'selected':''}>${c}</option>`).join('')}</select></label>
     <label class="fld"><span>Quantidade em estoque</span><input id="ps" inputmode="numeric" value="${p.stock??''}"></label>
-    <label class="fld"><span>Código de barras</span><input id="pb" inputmode="numeric" value="${esc(p.code)}"></label>`,()=>{
+    <div class="fld"><span>Código de barras</span><div style="display:flex;gap:8px;align-items:center"><input id="pb" data-pid="${id||''}" inputmode="numeric" value="${esc(p.code)}" style="flex:1"><button type="button" class="ib" style="background:var(--soft);color:var(--pri);border-radius:10px" onclick="A.scanInto('pb')" title="Ler com a câmera">${ic('barcode')}</button></div></div>`,()=>{
       const name=$('#pn').value.trim();if(!name){toast('Informe o nome');return;}
       const st=$('#ps').value.trim();
       const data={name,price:parseMoney($('#pp').value),cat:$('#pc').value,stock:st===''?'':parseInt(st)||0,code:$('#pb').value.trim()};
@@ -1034,8 +1067,8 @@ const A={
     if(kind==='cli'){const cs=readClients(IMP.cli).filter(c=>!DB.clients.some(x=>norm(x.name)===norm(c.name)));if(!cs.length){toast('Nada novo para importar');return;}
       const tot=cs.reduce((s,c)=>s+Math.max(0,c.saldo),0);
       confirmBox('Importar clientes',`Cadastrar <b>${cs.length}</b> clientes com saldo total de <b>${brl(tot)}</b>?`,'Importar',()=>{
-        const now=Date.now();cs.forEach((c,i)=>{const id=uid()+i;DB.clients.push({id,name:c.name,phone:c.phone,due:c.due,email:''});
-          if(c.saldo>0)DB.moves.push({id:uid()+'s'+i,clientId:id,type:'venda',amount:c.saldo,date:now,method:'',saleId:null,parcels:[{n:1,amount:c.saldo,due:dueDates(c.due,1)[0]}],obs:'Saldo anterior (sistema antigo)'});
+        const now=Date.now();cs.forEach((c,i)=>{const id=uid()+i;DB.clients.push({id,name:c.name,phone:c.phone,due:c.due,dueType:c.dueType,email:''});
+          if(c.saldo>0)DB.moves.push({id:uid()+'s'+i,clientId:id,type:'venda',amount:c.saldo,date:now,method:'',saleId:null,parcels:[{n:1,amount:c.saldo,due:dueDates({due:c.due,dueType:c.dueType},1)[0]}],obs:'Saldo anterior (sistema antigo)'});
           if(c.saldo<0)DB.moves.push({id:uid()+'c'+i,clientId:id,type:'pagamento',amount:-c.saldo,date:now,method:'dinheiro',saleId:null,parcels:null,obs:'Crédito anterior (sistema antigo)'});});
         save();IMP.cli='';render();toast(cs.length+' clientes importados');});}
     else{const ps=readProducts(IMP.prod).filter(p=>!DB.products.some(x=>(p.code&&x.code===p.code)||norm(x.name)===norm(p.name)));if(!ps.length){toast('Nada novo para importar');return;}
