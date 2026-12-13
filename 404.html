@@ -291,6 +291,7 @@ async function pullAll(){
   persist();
 }
 function onRemote(p){
+  if(p.table==='impressoes'){pqRemote(p);return;}
   const k=ORDER.find(k=>T[k].t===p.table);if(!k)return;
   const id=(p.new&&p.new.id)||(p.old&&p.old.id);if(!id)return;
   if(SYNC.out.some(o=>opId(o)===k+':'+id))return;
@@ -315,7 +316,7 @@ async function cloudInit(){
   try{const {data}=await sb.auth.getSession();session=data.session;}catch(e){}
   sb.auth.onAuthStateChange((ev,s)=>{session=s;if(ev==='SIGNED_OUT'){render();}});
   booting=false;render();
-  if(session){startRealtime();refreshAll();}
+  if(session){startRealtime();refreshAll();if(PS.station){keepAwake();pqLoad();}}
   setInterval(flush,15000);
   window.addEventListener('online',refreshAll);window.addEventListener('offline',syncUI);
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshAll();});
@@ -458,7 +459,7 @@ function gerenciar(){
   return `<div class="hdr"><span class="sp"></span><h1>Financeiro</h1><span class="sp"></span></div>
   <div class="body"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px">
   ${tile('cashreg','Controle de caixa',"A.push('caixa')")}${tile('book','Contas de clientes (fiado)',"A.push('fiado')")}
-  ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}</div>
+  ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}${tile('print','Impressora',"A.push('impressora')")}</div>
   <div class="card" style="padding:14px 16px;margin-top:0"><div class="mut sync" style="font-size:13px">${syncText()}</div>
   ${CLOUD&&session?`<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><span style="font-size:13px">${esc(session.user.email||'')}</span><button class="lnk" onclick="A.logout()">Sair</button></div>`:''}</div></div>${bnav()}`;
 }
@@ -677,6 +678,155 @@ async function startScan(onCode){
   }catch(e){closeModal();toast('Não consegui abrir a câmera');}
 }
 
+/* ================= IMPRESSÃO ================= */
+/* Configuração por aparelho (fica só neste celular) */
+const PKEY='estoque_impressora';
+let PS={station:false,method:'rawbt',cols:32,lw:50,lh:30,gap:2,autoSale:false,autoRec:false,bleName:''};
+try{Object.assign(PS,JSON.parse(localStorage.getItem(PKEY)||'{}'))}catch(e){}
+const psSave=()=>{try{localStorage.setItem(PKEY,JSON.stringify(PS))}catch(e){}};
+const asc=s=>String(s??'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[“”]/g,'"').replace(/[‘’]/g,"'").replace(/[–—]/g,'-').replace(/[^\x20-\x7e\n]/g,'');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+/* gerador ESC/POS (cupom) */
+class Esc{
+  constructor(){this.b=[0x1b,0x40];this.W=PS.cols||32;}
+  raw(a){this.b.push(...a);return this;}
+  text(s){for(const ch of asc(s))this.b.push(ch.charCodeAt(0));return this;}
+  line(s=''){return this.text(s+'\n');}
+  center(){return this.raw([0x1b,0x61,1]);} left(){return this.raw([0x1b,0x61,0]);}
+  bold(on){return this.raw([0x1b,0x45,on?1:0]);}
+  big(on){return this.raw([0x1d,0x21,on?0x11:0]);}
+  hr(){return this.line('-'.repeat(this.W));}
+  lr(l,r){l=asc(l);r=asc(r);const sp=this.W-r.length;if(l.length>sp-1){this.line(l);return this.line(' '.repeat(Math.max(0,sp))+r);}return this.line(l+' '.repeat(sp-l.length)+r);}
+  wrap(s){s=asc(s);const out=[];let cur='';for(const w of s.split(' ')){if((cur+' '+w).trim().length>this.W){out.push(cur);cur=w;}else cur=(cur+' '+w).trim();}if(cur)out.push(cur);out.forEach(x=>this.line(x));return this;}
+  end(){return this.raw([0x1b,0x64,4,0x1d,0x56,0x42,0]);}
+  bytes(){return Uint8Array.from(this.b);}
+}
+const enc=s=>Uint8Array.from(asc(s),c=>c.charCodeAt(0));
+const b64=u8=>{let s='';for(let i=0;i<u8.length;i+=8192)s+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));return btoa(s);};
+const unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const n2=c=>num(c);
+function cupomVenda(s){
+  const c=cli(s.clientId),e=new Esc();
+  e.center().bold(1).big(1).line('Estoque da Valeria').big(0).bold(0).line('Comprovante de venda').line(fDT(s.date)).line('Nao e documento fiscal').left().hr();
+  s.items.forEach(i=>{e.wrap(i.name);e.lr(`  ${i.qty} x ${n2(i.price)}`,n2(i.price*i.qty));});
+  e.hr();
+  if(s.disc||s.fee)e.lr('Subtotal',n2(s.sub));
+  if(s.disc)e.lr('Desconto','-'+n2(s.disc));
+  if(s.fee)e.lr('Taxa',n2(s.fee));
+  e.bold(1).big(1).center().line('TOTAL R$ '+n2(s.total)).big(0).bold(0).left();
+  s.pays.forEach(p=>e.lr(METH[p.method],n2(p.amount)));
+  if(c)e.line('Cliente: '+c.name);
+  const fp=s.pays.find(p=>p.method==='fiado'&&p.parcels&&p.parcels.length);
+  if(fp){e.hr().bold(1).line(fp.parcels.length>1?`Fiado em ${fp.parcels.length}x`:'Vencimento do fiado').bold(0);
+    fp.parcels.forEach(p=>e.lr(`${fp.parcels.length>1?p.n+'/'+fp.parcels.length+' ':''}${fShort(p.due)}`,n2(p.amount)));
+    if(c)e.lr('Saldo no fiado',n2(saldo(c.id)));}
+  e.hr().center().line('Obrigada pela preferencia!').line('Volte sempre').end();
+  return {tipo:'cupom',titulo:`Venda ${brl(s.total)}`,formato:'escpos',bytes:e.bytes()};
+}
+function cupomRecibo(m){
+  const c=cli(m.clientId),r=reciboData(m),e=new Esc();
+  e.center().bold(1).big(1).line('Estoque da Valeria').big(0).line('Comprovante de recebimento').bold(0).line(fDT(m.date)).left().hr();
+  e.line('Cliente: '+c.name).lr('Forma',METH[m.method]||'');
+  e.bold(1).big(1).center().line('R$ '+n2(m.amount)).big(0).bold(0).left().hr();
+  e.lr(r.rest>0?'Saldo restante':r.rest<0?'Credito a favor':'Situacao',r.rest===0?'QUITADO':n2(Math.abs(r.rest)));
+  if(r.next.length){e.hr().bold(1).line('Proximas parcelas').bold(0);r.next.slice(0,12).forEach(p=>e.lr(fShort(p.due)+(p.st==='atrasada'?' (atrasada)':''),n2(p.rest)));}
+  e.hr().center().line('Obrigada!').end();
+  return {tipo:'recibo',titulo:`Recebimento ${brl(m.amount)} - ${c.name}`,formato:'escpos',bytes:e.bytes()};
+}
+function etiquetaProduto(p,qtd){
+  if(!p.code){p.code='2'+String(Date.now()).slice(-11);save();}
+  const q=s=>asc(s).replace(/"/g,"'");
+  const w=PS.lw||50,h=PS.lh||30,dots=w*8,nm=q(p.name).toUpperCase(),max=Math.floor((dots-24)/12);
+  const t=[`SIZE ${w} mm,${h} mm`,`GAP ${PS.gap??2} mm,0 mm`,'DIRECTION 1','CLS',
+    `TEXT 12,10,"2",0,1,1,"${nm.slice(0,max)}"`,
+    ...(nm.length>max?[`TEXT 12,36,"2",0,1,1,"${nm.slice(max,max*2)}"`]:[]),
+    `TEXT 12,${nm.length>max?64:44},"4",0,1,1,"R$ ${n2(p.price)}"`,
+    `BARCODE 12,${Math.min(h*8-84,nm.length>max?110:96)},"128",50,1,0,2,2,"${p.code}"`,
+    `PRINT ${Math.max(1,qtd|0)},1`,''].join('\r\n');
+  return {tipo:'etiqueta',titulo:`Etiqueta ${p.name} (${qtd})`,formato:'tspl',bytes:enc(t)};
+}
+function cupomTeste(){const e=new Esc();e.center().bold(1).big(1).line('TESTE').big(0).bold(0).line('Estoque da Valeria').line(fDT(Date.now())).line('Impressora funcionando!').left().hr().lr('Item de teste','1,00').end();return {tipo:'teste',titulo:'Teste de impressão',formato:'escpos',bytes:e.bytes()};}
+/* Bluetooth direto (BLE) pelo Chrome */
+const BLE_SVC=['000018f0-0000-1000-8000-00805f9b34fb','e7810a71-73ae-499d-8c15-faa9aef0c3f2','49535343-fe7d-4ae5-8fa9-9fafd205e455','0000ff00-0000-1000-8000-00805f9b34fb','0000fee7-0000-1000-8000-00805f9b34fb','0000ae30-0000-1000-8000-00805f9b34fb','0000ffe0-0000-1000-8000-00805f9b34fb'];
+let bleDev=null,bleChar=null;
+async function bleFind(dev){const g=await dev.gatt.connect();const svcs=await g.getPrimaryServices();
+  for(const s of svcs){const cs=await s.getCharacteristics();for(const c of cs){if(c.properties.writeWithoutResponse||c.properties.write)return c;}}
+  throw new Error('a impressora não aceitou conexão de escrita');}
+async function bleConnect(){
+  if(!navigator.bluetooth)throw new Error('este navegador não tem Bluetooth web. Use o Chrome no Android, ou o RawBT');
+  bleDev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:BLE_SVC});
+  bleChar=await bleFind(bleDev);PS.bleName=bleDev.name||'Impressora';psSave();
+  bleDev.addEventListener('gattserverdisconnected',()=>{bleChar=null;pqUI();});
+}
+async function bleReady(){
+  if(bleChar&&bleDev&&bleDev.gatt.connected)return;
+  if(!bleDev&&navigator.bluetooth&&navigator.bluetooth.getDevices){const ds=await navigator.bluetooth.getDevices();bleDev=ds.find(d=>d.name===PS.bleName)||ds[0]||null;}
+  if(!bleDev)throw new Error('toque em "Conectar impressora" na tela Impressora');
+  bleChar=await bleFind(bleDev);
+}
+async function bleWrite(u8){await bleReady();
+  for(let i=0;i<u8.length;i+=180){const ch=u8.slice(i,i+180);
+    if(bleChar.properties.writeWithoutResponse){await bleChar.writeValueWithoutResponse(ch);await sleep(25);}else await bleChar.writeValue(ch);}}
+/* App RawBT (Bluetooth clássico) — precisa de um toque na tela */
+function rawbtSend(u8){location.href=`intent:base64,${b64(u8)}#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;`;}
+async function printHere(job){
+  if(PS.method==='ble'){try{await bleWrite(job.bytes);return true;}catch(e){toast('Não imprimiu: '+(e.message||e));return false;}}
+  rawbtSend(job.bytes);return true;
+}
+/* envia: se este aparelho é a central (ou modo demonstração), imprime aqui; senão vai para a fila da loja */
+async function sendPrint(job){
+  if(!CLOUD||PS.station){const ok=await printHere(job);if(ok&&PS.method==='ble')toast('Impresso');return;}
+  if(!sb||!session){toast('Sem conexão com o servidor');return;}
+  const {error}=await sb.from('impressoes').insert({id:uid(),tipo:job.tipo,titulo:job.titulo,formato:job.formato,dados:b64(job.bytes)});
+  toast(error?'Não consegui mandar para a impressora: '+error.message:'Enviado para a impressora da loja');
+}
+/* ===== central de impressão (celular fixo da loja) ===== */
+let PQ=[],pqBusy=false;
+async function pqLoad(){if(!(CLOUD&&PS.station&&sb&&session))return;
+  const {data}=await sb.from('impressoes').select('*').eq('status','pendente').order('criado_em').limit(50);
+  PQ=data||[];pqUI();pqRun();
+  sb.from('impressoes').delete().lt('criado_em',new Date(Date.now()-7*864e5).toISOString()).then(()=>{});}
+function pqRemote(p){if(!PS.station)return;
+  if(p.eventType==='INSERT'&&p.new.status==='pendente'&&!PQ.some(j=>j.id===p.new.id)){PQ.push(p.new);beep();pqUI();pqRun();}
+  else if(p.eventType!=='INSERT'){const id=(p.new&&p.new.id)||(p.old&&p.old.id);if(p.eventType==='DELETE'||(p.new&&p.new.status!=='pendente')){PQ=PQ.filter(j=>j.id!==id);pqUI();}}}
+async function pqDone(j){PQ=PQ.filter(x=>x.id!==j.id);pqUI();try{await sb.from('impressoes').update({status:'impresso',impresso_em:new Date().toISOString()}).eq('id',j.id);}catch(e){}}
+async function pqRun(){ /* no BLE imprime sozinho; no RawBT espera um toque */
+  if(pqBusy||PS.method!=='ble')return;pqBusy=true;
+  try{while(PQ.length){const j=PQ[0];try{await bleWrite(unb64(j.dados));await pqDone(j);await sleep(400);}catch(e){toast('Impressora: '+(e.message||e));break;}}}finally{pqBusy=false;}}
+async function pqTap(){const j=PQ[0];if(!j)return;rawbtSend(unb64(j.dados));await pqDone(j);}
+function beep(){try{navigator.vibrate&&navigator.vibrate([150,80,150]);const a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator();o.frequency.value=880;o.connect(a.destination);o.start();o.stop(a.currentTime+0.15);}catch(e){}}
+function pqUI(){let el=$('#pq');if(!el){el=document.createElement('div');el.id='pq';document.body.appendChild(el);}
+  const show=CLOUD&&PS.station&&PQ.length&&(PS.method!=='ble'||!pqBusy);
+  el.innerHTML=show?`<button onclick="pqTap()" style="position:fixed;left:50%;transform:translateX(-50%);bottom:76px;z-index:60;border:0;border-radius:28px;background:#7a1f48;color:#fff;font-weight:700;padding:14px 22px;box-shadow:0 6px 18px rgba(0,0,0,.3);font-size:14px;display:flex;gap:8px;align-items:center">${ic('print',20)} ${PS.method==='ble'?'Tentar imprimir de novo':'Imprimir'} (${PQ.length} na fila)</button>`:'';
+  const st=$('#pqst');if(st)st.textContent=PQ.length?`${PQ.length} aguardando`:'Fila vazia';}
+let wakeLock=null;
+async function keepAwake(){try{if(PS.station&&'wakeLock' in navigator&&!wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null;});}}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){keepAwake();pqLoad();}});
+S.impressora=()=>{
+  const opt=(k,v,l)=>`<label class="radio" style="padding:6px 0"><input type="radio" name="${k}" ${PS[k]===v?'checked':''} onchange="A.ps('${k}',${typeof v==='string'?`'${v}'`:v})">${l}</label>`;
+  const chk=(k,l)=>`<label class="chk" style="padding:12px 0;border:0"><input type="checkbox" ${PS[k]?'checked':''} onchange="A.ps('${k}',this.checked)">${l}</label>`;
+  const bleOk=bleChar&&bleDev&&bleDev.gatt.connected;
+  return `${hdr('Impressora')}<div class="body">
+  ${CLOUD?`<div class="card" style="padding:14px 16px">${chk('station','<b>Este celular é a central de impressão da loja</b>')}
+   <div class="mut" style="font-size:12.5px">Marque só no celular que fica fixo, ligado à impressora. Os outros celulares mandam a impressão pra ele.</div>
+   ${PS.station?`<div style="margin-top:10px;font-weight:600;color:var(--pri)" id="pqst">${PQ.length?PQ.length+' aguardando':'Fila vazia'}</div>`:''}</div>`:''}
+  ${!CLOUD||PS.station?`<div class="card" style="padding:14px 16px"><div style="font-weight:600;margin-bottom:6px">Como este celular fala com a impressora</div>
+   ${opt('method','ble','Bluetooth direto (impressora BLE) — imprime sozinho')}${opt('method','rawbt','App RawBT — toque no botão para imprimir')}
+   ${PS.method==='ble'?`<div style="display:flex;align-items:center;gap:10px;margin-top:8px"><span class="mut" style="flex:1;font-size:13px">${bleOk?'Conectada: '+esc(PS.bleName):PS.bleName?'Última: '+esc(PS.bleName)+' (desconectada)':'Nenhuma impressora conectada'}</span><button class="btn" style="width:auto;padding:0 18px;height:40px" onclick="A.bleConnect()">Conectar impressora</button></div>`
+     :`<div class="mut" style="font-size:12.5px;margin-top:6px">Instale o app RawBT, pareie a impressora nele e escolha ESC/POS.</div>`}
+   <button class="btn out" style="margin-top:12px" onclick="A.printTest()">Imprimir teste</button></div>`:''}
+  <div class="card" style="padding:14px 16px"><div style="font-weight:600;margin-bottom:6px">Imprimir automaticamente</div>
+   ${chk('autoSale','Cupom ao finalizar uma venda')}${chk('autoRec','Comprovante ao registrar um pagamento do fiado')}</div>
+  <div class="card" style="padding:14px 16px"><div style="font-weight:600;margin-bottom:6px">Papel</div>
+   ${opt('cols',32,'Bobina 58 mm')}${opt('cols',48,'Bobina 80 mm')}
+   <div style="font-weight:600;margin:12px 0 6px">Etiqueta adesiva (mm)</div>
+   <div style="display:flex;gap:10px"><label class="fld" style="flex:1"><span>Largura</span><input inputmode="numeric" value="${PS.lw}" onchange="A.ps('lw',parseInt(this.value)||50)"></label>
+   <label class="fld" style="flex:1"><span>Altura</span><input inputmode="numeric" value="${PS.lh}" onchange="A.ps('lh',parseInt(this.value)||30)"></label>
+   <label class="fld" style="flex:1"><span>Espaço</span><input inputmode="numeric" value="${PS.gap}" onchange="A.ps('gap',parseInt(this.value)||0)"></label></div>
+   <div class="mut" style="font-size:12px">Etiqueta é impressa em TSPL; cupom em ESC/POS.</div></div>
+  <div style="height:30px"></div></div>`;
+};
+
 /* ================= AÇÕES ================= */
 const A={
   back(){back();},
@@ -758,7 +908,8 @@ const A={
     if(c&&s.pays.some(p=>p.method==='fiado'))t+=`\nSaldo no fiado: ${brl(saldo(c.id))}`;
     t+=`\n\nObrigada pela preferência! 💕`;
     openLink(`https://wa.me/${c&&c.phone?'55'+onlyDigits(c.phone):''}?text=${encodeURIComponent(t)}`,'_blank');},
-  print(id){const s=DB.sales.find(x=>x.id===id);
+  print(id){sendPrint(cupomVenda(DB.sales.find(x=>x.id===id)));},
+  printOld(id){const s=DB.sales.find(x=>x.id===id);
     $('#print').innerHTML=`<div style="text-align:center;font-weight:bold">ESTOQUE DA VALÉRIA</div><div style="text-align:center">${fDT(s.date)}</div><hr>`+s.items.map(i=>`<div>${i.qty}x ${esc(i.name)}<span style="float:right">${num(i.price*i.qty)}</span></div>`).join('')+`<hr>${s.disc?`<div>Desconto<span style="float:right">-${num(s.disc)}</span></div>`:''}<div style="font-weight:bold">TOTAL<span style="float:right">${num(s.total)}</span></div><div>${s.pays.map(p=>METH[p.method]).join(' + ')}</div>${(()=>{const f=s.pays.find(p=>p.parcels&&p.parcels.length>1);return f?'<hr>'+f.parcels.map(p=>`<div>${p.n}/${f.parcels.length} ${fShort(p.due)}<span style="float:right">${num(p.amount)}</span></div>`).join(''):''})()}<div style="text-align:center;margin-top:8px">Obrigada! Volte sempre</div>`;
     setTimeout(()=>window.print(),100);},
   fSort(){const o=(k,l)=>`<button class="row" onclick="ui.fSort='${k}';A.back();render()"><div class="grow">${l}</div>${ui.fSort===k?`<span style="color:var(--pri)">${ic('check')}</span>`:''}</button>`;
@@ -793,14 +944,14 @@ const A={
   baixaSet(v){screens[screens.length-1].p.val=v;render();},
   baixaVal(){const top=screens[screens.length-1].p;openKeypad({label:'VALOR RECEBIDO',value:top.val,onOk:v=>{top.val=v;render();}});},
   baixa(m){const top=screens[screens.length-1].p;if(!top.val){toast('Informe o valor recebido');A.baixaVal();return;}
-    DB.moves.push({id:uid(),clientId:top.id,type:'pagamento',amount:top.val,date:Date.now(),method:m,saleId:null});save();screens.pop();screens.push({n:'recibo',p:{id:DB.moves[DB.moves.length-1].id}});render();},
+    DB.moves.push({id:uid(),clientId:top.id,type:'pagamento',amount:top.val,date:Date.now(),method:m,saleId:null});save();screens.pop();const mv=DB.moves[DB.moves.length-1];screens.push({n:'recibo',p:{id:mv.id}});render();if(PS.autoRec)sendPrint(cupomRecibo(mv));},
   estornar(mid){confirmBox('Estornar pagamento','O valor volta para a conta da cliente. Desfazer esse pagamento?','Estornar',()=>{DB.moves=DB.moves.filter(x=>x.id!==mid);save();pop();toast('Pagamento estornado');},true);},
   reciboTxt(mid){const m=DB.moves.find(x=>x.id===mid),c=cli(m.clientId),r=reciboData(m);
     let t=`*Estoque da Valéria*\n*Comprovante de recebimento*\n${fDT(m.date)}\n\nCliente: ${c.name}\nValor recebido: *${brl(m.amount)}*\nForma: ${METH[m.method]||''}\n\n${r.rest>0?`Saldo restante: *${brl(r.rest)}*`:r.rest<0?`Crédito a favor: *${brl(-r.rest)}*`:'*Conta quitada!* 🎉'}`;
     if(r.next.length)t+=`\n\n*Próximas parcelas:*\n`+r.next.map(p=>`${fShort(p.due)} • ${brl(p.rest)}${p.rest<p.amount?' (restante)':''}${p.st==='atrasada'?' ⚠️ atrasada':''}`).join('\n');
     return t+`\n\nObrigada! 💕`;},
   reciboZap(mid){const c=cli(DB.moves.find(x=>x.id===mid).clientId);openLink(`https://wa.me/${c.phone?'55'+onlyDigits(c.phone):''}?text=${encodeURIComponent(A.reciboTxt(mid))}`);},
-  reciboPrint(mid){$('#print').innerHTML=esc(A.reciboTxt(mid)).replace(/\*/g,'').replace(/\n/g,'<br>');setTimeout(()=>window.print(),100);},
+  reciboPrint(mid){sendPrint(cupomRecibo(DB.moves.find(x=>x.id===mid)));},
   saleDetail(id){const s=DB.sales.find(x=>x.id===id),c=cli(s.clientId);
     pushModal({html:()=>`<div class="ov"><div class="dlg"><h3>Venda ${s.cancel?'<span class="neg" style="font-size:13px">(cancelada)</span>':''}</h3><div class="mut" style="font-size:13px;margin-bottom:10px">${fDT(s.date)}${c?' · '+esc(c.name):''}</div>
     ${s.items.map(i=>`<div style="display:flex;justify-content:space-between;padding:5px 0;font-size:14px"><span>${i.qty}x ${esc(i.name)}</span><span>${brl(i.qty*i.price)}</span></div>`).join('')}
@@ -821,7 +972,13 @@ const A={
       const st=$('#ps').value.trim();
       const data={name,price:parseMoney($('#pp').value),cat:$('#pc').value,stock:st===''?'':parseInt(st)||0,code:$('#pb').value.trim()};
       if(id)Object.assign(p,data);else DB.products.push({id:uid(),...data});save();closeModal();render();toast(id?'Produto atualizado':'Produto cadastrado');
-    },id?`<button class="lnk" style="color:var(--neg)" onclick="A.delProd('${id}')">Excluir</button>`:'');},
+    },id?`<button class="lnk" style="color:var(--neg)" onclick="A.delProd('${id}')">Excluir</button><button class="lnk" onclick="A.labelAsk('${id}')">Etiqueta</button>`:'');},
+  labelAsk(id){closeModal();const p=prod(id);
+    formModal('Imprimir etiqueta',`<div style="margin-bottom:10px"><b>${esc(p.name)}</b><br><span class="mut">${brl(p.price)} · etiqueta ${PS.lw}x${PS.lh} mm</span></div><label class="fld"><span>Quantidade de etiquetas</span><input id="lq" inputmode="numeric" value="${Math.max(1,parseInt(p.stock)||1)}" autofocus></label>${p.price?'':'<div class="neg" style="font-size:13px">Produto sem preço: a etiqueta vai sair com R$ 0,00.</div>'}`,
+      ()=>{const n=Math.min(500,Math.max(1,parseInt($('#lq').value)||1));closeModal();sendPrint(etiquetaProduto(p,n));render();});},
+  ps(k,v){PS[k]=v;psSave();if(k==='station'){if(v){keepAwake();pqLoad();}else{PQ=[];pqUI();}}if(k==='method'){pqUI();pqRun();}render.keep=true;render();},
+  async bleConnect(){try{await bleConnect();toast('Impressora conectada');pqRun();}catch(e){if(e&&e.name!=='NotFoundError')toast('Não conectou: '+(e.message||e));}render.keep=true;render();},
+  printTest(){sendPrint(cupomTeste());},
   delProd(id){closeModal();confirmBox('Excluir produto',`Excluir "${esc(prod(id).name)}"?`,'Excluir',()=>{DB.products=DB.products.filter(p=>p.id!==id);save();render();},true);},
   backup(){sheet(`<div style="padding:4px 16px 10px;font-weight:600">Backup dos dados</div>
     <button class="row" onclick="A.back();A.exportData()"><span style="color:var(--pri)">${ic('save')}</span><div class="grow">Exportar backup (.json)</div></button>
@@ -833,7 +990,7 @@ const A={
     $('#lb').disabled=true;$('#lb').textContent='Entrando…';
     const {data,error}=await sb.auth.signInWithPassword({email:e,password:pw});
     if(error){$('#lb').disabled=false;$('#lb').textContent='Entrar';$('#lerr').textContent=/invalid/i.test(error.message)?'E-mail ou senha incorretos':'Não consegui entrar: '+error.message;return;}
-    session=data.session;screens=[];render();startRealtime();refreshAll();},
+    session=data.session;screens=[];render();startRealtime();refreshAll();if(PS.station)pqLoad();},
   logout(){confirmBox('Sair','Sair da conta neste aparelho?'+(SYNC.out.length?`<br><b class="neg">Atenção: ${SYNC.out.length} alteração(ões) ainda não foram enviadas. Conecte à internet antes de sair.</b>`:''),'Sair',async()=>{await sb.auth.signOut();session=null;render();},true);},
   resetData(){confirmBox('Apagar tudo','Isso apaga produtos, clientes, vendas e fiados deste aparelho (inclusive os exemplos). Faça um backup antes se precisar.','Apagar tudo',()=>{DB={products:[],clients:[],sales:[],moves:[],v:2};save();resetSale();render();toast('Dados apagados');},true);},
   kp(k){if(!KP)return;if(/\d/.test(k)){if(KP.fresh)KP.d='';if(KP.d.length<9)KP.d=(KP.d+k).replace(/^0+/,'');}else if(k==='C')KP.d='';else if(k==='B')KP.d=(KP.fresh?'':KP.d.slice(0,-1));KP.fresh=false;$('#kpv').textContent='R$ '+num(parseInt(KP.d||'0'));},
@@ -848,7 +1005,7 @@ function finishSale(pays){
   DB.sales.push(s);
   s.items.forEach(i=>{const p=i.productId&&prod(i.productId);if(p&&typeof p.stock==='number')p.stock=Math.max(0,p.stock-i.qty);});
   pays.filter(p=>p.method==='fiado').forEach(p=>DB.moves.push({id:uid(),clientId:ui.clientId,type:'venda',amount:p.amount,date:now,method:'',saleId:id,parcels:p.parcels||null}));
-  save();ui.lastSale=id;resetSale();screens=[{n:'sucesso',p:{}}];render();
+  save();ui.lastSale=id;resetSale();screens=[{n:'sucesso',p:{}}];render();if(PS.autoSale)sendPrint(cupomVenda(s));
 }
 if(CLOUD)cloudInit();else render();
 if('serviceWorker' in navigator&&location.protocol==='https:'){navigator.serviceWorker.register('sw.js').catch(()=>{});}
