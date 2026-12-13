@@ -3,7 +3,7 @@
 // instável: guarda em cache o "app shell" (HTML/CSS/JS/ícones) e aplica uma
 // estratégia de rede-primeiro-com-fallback-para-cache nas chamadas de API GET.
 
-const VERSAO_CACHE = 'estoque-cache-v11';
+const VERSAO_CACHE = 'estoque-cache-v12';
 const ARQUIVOS_APP_SHELL = ['./manifest.json', './icon.svg'];
 
 // --- instalação: baixa e guarda os arquivos essenciais do app ---------------
