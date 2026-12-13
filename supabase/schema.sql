@@ -1,0 +1,79 @@
+-- Estoque da Valéria — schema do banco (Supabase / Postgres)
+-- Valores em centavos (inteiro). Ids em texto, gerados pelo app.
+
+create table if not exists public.produtos (
+  id text primary key,
+  nome text not null,
+  preco integer not null default 0,
+  categoria text not null default 'Outros',
+  estoque integer,
+  codigo text not null default '',
+  criado_em timestamptz not null default now(),
+  atualizado_em timestamptz not null default now()
+);
+
+create table if not exists public.clientes (
+  id text primary key,
+  nome text not null,
+  telefone text not null default '',
+  dia_vencimento integer check (dia_vencimento between 1 and 31),
+  email text not null default '',
+  criado_em timestamptz not null default now(),
+  atualizado_em timestamptz not null default now()
+);
+
+create table if not exists public.vendas (
+  id text primary key,
+  data timestamptz not null default now(),
+  itens jsonb not null default '[]',
+  subtotal integer not null default 0,
+  desconto integer not null default 0,
+  taxa integer not null default 0,
+  total integer not null default 0,
+  pagamentos jsonb not null default '[]',
+  cliente_id text references public.clientes(id) on delete set null,
+  cancelada boolean not null default false,
+  vendedor uuid default auth.uid(),
+  atualizado_em timestamptz not null default now()
+);
+
+create table if not exists public.fiado_lancamentos (
+  id text primary key,
+  cliente_id text not null references public.clientes(id) on delete restrict,
+  tipo text not null check (tipo in ('venda','pagamento')),
+  valor integer not null check (valor > 0),
+  data timestamptz not null default now(),
+  forma text not null default '',
+  venda_id text references public.vendas(id) on delete cascade,
+  parcelas jsonb,
+  criado_por uuid default auth.uid(),
+  atualizado_em timestamptz not null default now()
+);
+
+create index if not exists fiado_cliente_idx on public.fiado_lancamentos(cliente_id);
+create index if not exists vendas_data_idx on public.vendas(data);
+
+-- Segurança: só usuários logados (a equipe) leem e gravam.
+do $$
+declare t text;
+begin
+  foreach t in array array['produtos','clientes','vendas','fiado_lancamentos'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('drop policy if exists equipe_tudo on public.%I', t);
+    execute format('create policy equipe_tudo on public.%I for all to authenticated using (true) with check (true)', t);
+    execute format('grant select, insert, update, delete on public.%I to authenticated', t);
+    execute format('revoke all on public.%I from anon', t);
+  end loop;
+end $$;
+
+-- Tempo real: os outros celulares recebem as mudanças na hora.
+do $$
+declare t text;
+begin
+  foreach t in array array['produtos','clientes','vendas','fiado_lancamentos'] loop
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    exception when duplicate_object then null;
+    end;
+  end loop;
+end $$;

@@ -122,6 +122,7 @@ input,select{font-family:inherit;color:var(--tx)}
 .chips button.on{background:var(--pri);color:#fff;border-color:var(--pri)}
 .succ{display:flex;flex-direction:column;align-items:center;padding:30px 20px 20px}
 .succ .ck{width:76px;height:76px;border-radius:50%;border:4px solid var(--ok);display:grid;place-items:center;color:var(--ok)}
+.sync.pend{color:#b26a00!important;font-weight:600}
 .kv{display:flex;justify-content:space-between;padding:8px 18px;font-size:13.5px}
 .empty{padding:40px 20px;text-align:center;color:var(--mut)}
 .pill{display:inline-block;font-size:10px;font-weight:700;background:var(--soft);color:var(--pri);padding:2px 7px;border-radius:8px;margin-bottom:3px}
@@ -140,6 +141,7 @@ video.scan{width:100%;border-radius:8px;background:#000;max-height:50vh}
 <div id="app"></div>
 <div id="modals"></div>
 <div id="print"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
 <script>
 /* ================= ÍCONES ================= */
 const IC={
@@ -205,7 +207,10 @@ const METH_IC={pix:'pix',credito:'card',debito:'card',dinheiro:'cash',fiado:'boo
 const CATS=['Moda','Perfumaria','Presentes','Casa','Outros'];
 
 /* ================= DADOS ================= */
-const KEY='estoque_valeria_v2';
+const SB_URL='https://xddthdnkmcfmumhvfdmi.supabase.co',SB_KEY='sb_publishable_iiigojOfTZFisKbuj1grAQ__xy0W2m8';
+/* Nuvem quando aberto como site (GitHub Pages). Dentro do Claude/arquivo local = demonstração com dados de exemplo */
+const CLOUD=(()=>{try{return window.top===window&&location.protocol!=='file:'}catch(e){return false}})();
+const KEY=CLOUD?'estoque_valeria_cloud':'estoque_valeria_v2';
 function seed(){
   const P=(name,price,cat,stock,code)=>({id:uid(),name,price,cat,stock,code:code||''});
   const products=[
@@ -227,9 +232,103 @@ function seed(){
 }
 let DB;
 try{DB=JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){DB=null}
-if(!DB)DB=seed();
-function save(){try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){}}
-save();
+if(!DB)DB=CLOUD?{products:[],clients:[],sales:[],moves:[],v:2}:seed();
+
+/* ================= SINCRONIZAÇÃO COM O SUPABASE ================= */
+const T={
+ products:{t:'produtos',to:p=>({id:p.id,nome:p.name,preco:p.price|0,categoria:p.cat||'Outros',estoque:p.stock===''||p.stock==null?null:p.stock|0,codigo:p.code||''}),
+   from:r=>({id:r.id,name:r.nome,price:r.preco,cat:r.categoria,stock:r.estoque??'',code:r.codigo||''})},
+ clients:{t:'clientes',to:c=>({id:c.id,nome:c.name,telefone:c.phone||'',dia_vencimento:parseInt(c.due)||null,email:c.email||''}),
+   from:r=>({id:r.id,name:r.nome,phone:r.telefone||'',due:r.dia_vencimento||'',email:r.email||''})},
+ sales:{t:'vendas',to:s=>({id:s.id,data:new Date(s.date).toISOString(),itens:s.items,subtotal:s.sub|0,desconto:s.disc|0,taxa:s.fee|0,total:s.total|0,pagamentos:s.pays,cliente_id:s.clientId||null,cancelada:!!s.cancel}),
+   from:r=>({id:r.id,date:+new Date(r.data),items:r.itens||[],sub:r.subtotal,disc:r.desconto,fee:r.taxa,total:r.total,pays:r.pagamentos||[],clientId:r.cliente_id,cancel:!!r.cancelada})},
+ moves:{t:'fiado_lancamentos',to:m=>({id:m.id,cliente_id:m.clientId,tipo:m.type,valor:m.amount|0,data:new Date(m.date).toISOString(),forma:m.method||'',venda_id:m.saleId||null,parcelas:m.parcels||null}),
+   from:r=>({id:r.id,clientId:r.cliente_id,type:r.tipo,amount:r.valor,date:+new Date(r.data),method:r.forma||'',saleId:r.venda_id,parcels:r.parcelas})}
+};
+const ORDER=['clients','products','sales','moves'];
+const norm1=(k,o)=>JSON.stringify(T[k].to(o));
+let SYNC={snap:{},out:[]};
+try{SYNC=JSON.parse(localStorage.getItem(KEY+'_sync'))||SYNC}catch(e){}
+ORDER.forEach(k=>{SYNC.snap[k]=SYNC.snap[k]||{};});
+let sb=null,session=null,flushing=false,rtOn=false,booting=CLOUD,dirtyView=false;
+function persist(){try{localStorage.setItem(KEY,JSON.stringify(DB));localStorage.setItem(KEY+'_sync',JSON.stringify(SYNC))}catch(e){}}
+/* compara com o que o servidor já tem e põe na fila só o que mudou */
+function save(){
+  if(CLOUD){const ups=[],dels=[];
+    ORDER.forEach(k=>{const snap=SYNC.snap[k],seen={};
+      DB[k].forEach(o=>{const r=T[k].to(o),j=JSON.stringify(r);seen[o.id]=1;if(snap[o.id]!==j){snap[o.id]=j;ups.push({k,op:'up',row:r});}});
+      Object.keys(snap).forEach(id=>{if(!seen[id]){delete snap[id];dels.unshift({k,op:'del',id});}});});
+    SYNC.out.push(...ups,...dels.sort((a,b)=>ORDER.indexOf(b.k)-ORDER.indexOf(a.k)));}
+  persist();if(CLOUD)flush();
+}
+const opId=o=>o.k+':'+(o.row?o.row.id:o.id);
+async function flush(){
+  if(!sb||!session||flushing||!SYNC.out.length){syncUI();return;}
+  flushing=true;syncUI();
+  try{while(SYNC.out.length){
+    const op=SYNC.out[0],tb=sb.from(T[op.k].t);
+    const {error}=op.op==='up'?await tb.upsert(op.row):await tb.delete().eq('id',op.id);
+    if(error){
+      if(/^[0-9A-Z]{5}$/.test(error.code||'')){console.error(error);SYNC.out.shift();toast('Não consegui salvar uma alteração no servidor: '+(error.message||error.code));}
+      else break;/* sem internet: tenta depois */
+    }else SYNC.out.shift();
+    persist();}
+  }catch(e){console.warn(e);}
+  flushing=false;syncUI();
+}
+async function pullAll(){
+  const fresh={};
+  for(const k of ORDER){let all=[],from=0;
+    for(;;){const {data,error}=await sb.from(T[k].t).select('*').range(from,from+999);if(error)throw error;all=all.concat(data);if(data.length<1000)break;from+=1000;}
+    fresh[k]=all;}
+  const pend=new Set(SYNC.out.map(opId));
+  ORDER.forEach(k=>{const local=new Map(DB[k].map(o=>[o.id,o])),snap={},list=[],ids=new Set();
+    fresh[k].forEach(r=>{const id=r.id,o=T[k].from(r);ids.add(id);
+      if(pend.has(k+':'+id)){if(local.has(id))list.push(local.get(id));if(SYNC.snap[k][id])snap[id]=SYNC.snap[k][id];}
+      else{list.push(o);snap[id]=norm1(k,o);}});
+    DB[k].forEach(o=>{if(!ids.has(o.id)&&pend.has(k+':'+o.id)){list.push(o);snap[o.id]=SYNC.snap[k][o.id];}});
+    DB[k]=list;SYNC.snap[k]=snap;});
+  persist();
+}
+function onRemote(p){
+  const k=ORDER.find(k=>T[k].t===p.table);if(!k)return;
+  const id=(p.new&&p.new.id)||(p.old&&p.old.id);if(!id)return;
+  if(SYNC.out.some(o=>opId(o)===k+':'+id))return;
+  const i=DB[k].findIndex(o=>o.id===id);
+  if(p.eventType==='DELETE'){if(i<0)return;DB[k].splice(i,1);delete SYNC.snap[k][id];}
+  else{const o=T[k].from(p.new),j=norm1(k,o);if(SYNC.snap[k][id]===j)return;if(i>=0)DB[k][i]=o;else DB[k].push(o);SYNC.snap[k][id]=j;}
+  persist();softRender();
+}
+function softRender(){const a=document.activeElement;if(modals.length||(a&&/INPUT|SELECT|TEXTAREA/.test(a.tagName))){dirtyView=true;return;}render.keep=true;render();}
+async function refreshAll(){if(!sb||!session)return;try{await flush();await pullAll();softRender();}catch(e){console.warn(e);}syncUI();}
+function startRealtime(){if(rtOn||!sb)return;rtOn=true;
+  sb.channel('estoque-db').on('postgres_changes',{event:'*',schema:'public'},onRemote).subscribe();}
+function syncText(){
+  if(!CLOUD)return 'Modo demonstração: dados só neste aparelho';
+  if(SYNC.out.length)return `${SYNC.out.length} alteraç${SYNC.out.length>1?'ões':'ão'} aguardando internet`;
+  return navigator.onLine?'Tudo salvo na nuvem':'Sem internet (os dados ficam guardados aqui)';
+}
+function syncUI(){document.querySelectorAll('.sync').forEach(e=>{e.textContent=syncText();e.classList.toggle('pend',!!SYNC.out.length);});}
+async function cloudInit(){
+  if(!window.supabase){booting=false;render();toast('Sem internet para abrir o sistema. Tente de novo.');return;}
+  sb=supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:true,autoRefreshToken:true,storageKey:'estoque-valeria-auth'}});
+  try{const {data}=await sb.auth.getSession();session=data.session;}catch(e){}
+  sb.auth.onAuthStateChange((ev,s)=>{session=s;if(ev==='SIGNED_OUT'){render();}});
+  booting=false;render();
+  if(session){startRealtime();refreshAll();}
+  setInterval(flush,15000);
+  window.addEventListener('online',refreshAll);window.addEventListener('offline',syncUI);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshAll();});
+}
+function loginScreen(){
+  if(booting)return `<div class="body" style="display:grid;place-items:center;background:var(--hd)"><div style="color:#7a1f48;text-align:center">${ic('flower',40)}<div style="margin-top:10px">Carregando…</div></div></div>`;
+  return `<div class="body" style="display:flex;flex-direction:column;justify-content:center;padding:28px;background:var(--hd)">
+  <div style="text-align:center;color:#7a1f48"><span class="lg" style="width:64px;height:64px;border-radius:50%;background:#fff;display:inline-grid;place-items:center;color:var(--pri)">${ic('flower',38)}</span>
+  <div style="font-size:24px;font-weight:700;font-style:italic;margin-top:12px">Estoque da Valéria</div></div>
+  <div class="card" style="margin:26px 0 0;padding:20px"><label class="fld"><span>E-mail</span><input id="le" type="email" autocomplete="username" inputmode="email"></label>
+  <label class="fld"><span>Senha</span><input id="lp" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')A.login()"></label>
+  <button class="btn" id="lb" onclick="A.login()">Entrar</button><div id="lerr" class="neg" style="font-size:13px;margin-top:12px;text-align:center"></div></div></div>`;
+}
 const prod=id=>DB.products.find(p=>p.id===id);
 const cli=id=>DB.clients.find(c=>c.id===id);
 const daysIn=(y,m)=>new Date(y,m+1,0).getDate();
@@ -275,11 +374,13 @@ function push(n,p){screens.push({n,p:p||{}});arm();render();}
 function pop(){screens.pop();render();}
 function setTab(t){screens=[];ui.tab=t;arm();render();}
 function pushModal(m){modals.push(m);arm();renderModals();}
-function closeModal(){modals.pop();renderModals();if(scanStream)stopScan();}
+function closeModal(){modals.pop();renderModals();if(scanStream)stopScan();if(dirtyView&&!modals.length){render.keep=true;render();}}
 let toastT;
 function toast(msg){document.querySelectorAll('.toast').forEach(e=>e.remove());const d=document.createElement('div');d.className='toast';d.textContent=msg;document.body.appendChild(d);clearTimeout(toastT);toastT=setTimeout(()=>d.remove(),2600);}
 
 function render(){
+  dirtyView=false;
+  if(CLOUD&&!session){$('#app').innerHTML=loginScreen();return;}
   const top=screens[screens.length-1];
   const st=$('.body')?$('.body').scrollTop:0;
   $('#app').innerHTML=top?S[top.n](top.p):root();
@@ -307,7 +408,7 @@ function home(){
   return `<div class="hdr">${logo()}<button class="ib" onclick="A.push('fiado')">${ic('user')}</button></div>
   <div class="body"><div class="hero"><div class="card">
    <div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-size:13px">Total vendido no dia:</div>
-   <div class="mut" style="font-size:11px;margin-top:6px">Última atualização: ${fHM(Date.now())}</div>
+   <div class="mut sync" style="font-size:11px;margin-top:6px">${syncText()}</div>
    <div style="font-size:22px;margin-top:4px;font-weight:500">${ui.hideHome?'R$ ••••••':brl(tot)}</div></div>
    <button class="ib" style="color:var(--pri)" onclick="A.hideHome()">${ic(ui.hideHome?'eye':'eyeoff')}</button></div>
    <button class="btn" style="margin-top:16px" onclick="A.tab('vender')">Iniciar venda</button></div></div>
@@ -357,7 +458,9 @@ function gerenciar(){
   return `<div class="hdr"><span class="sp"></span><h1>Financeiro</h1><span class="sp"></span></div>
   <div class="body"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px">
   ${tile('cashreg','Controle de caixa',"A.push('caixa')")}${tile('book','Contas de clientes (fiado)',"A.push('fiado')")}
-  ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}</div></div>${bnav()}`;
+  ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}</div>
+  <div class="card" style="padding:14px 16px;margin-top:0"><div class="mut sync" style="font-size:13px">${syncText()}</div>
+  ${CLOUD&&session?`<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><span style="font-size:13px">${esc(session.user.email||'')}</span><button class="lnk" onclick="A.logout()">Sair</button></div>`:''}</div></div>${bnav()}`;
 }
 function produtos(){
   return `<div class="hdr"><span class="sp"></span><h1>Produtos</h1><span class="sp"></span></div>
@@ -723,9 +826,15 @@ const A={
   backup(){sheet(`<div style="padding:4px 16px 10px;font-weight:600">Backup dos dados</div>
     <button class="row" onclick="A.back();A.exportData()"><span style="color:var(--pri)">${ic('save')}</span><div class="grow">Exportar backup (.json)</div></button>
     <label class="row" style="cursor:pointer"><span style="color:var(--pri)">${ic('box')}</span><div class="grow">Importar backup</div><input type="file" accept=".json,application/json" style="display:none" onchange="A.importData(this.files[0])"></label>
-    <button class="row" onclick="A.back();A.resetData()"><span style="color:var(--neg)">${ic('trash')}</span><div class="grow neg">Apagar tudo e começar do zero</div></button>`);},
+    ${CLOUD?'':`<button class="row" onclick="A.back();A.resetData()"><span style="color:var(--neg)">${ic('trash')}</span><div class="grow neg">Apagar tudo e começar do zero</div></button>`}`);},
   exportData(){const b=new Blob([JSON.stringify(DB,null,1)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`estoque-valeria-${isoDay(Date.now())}.json`;document.body.appendChild(a);a.click();a.remove();},
   importData(f){if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.products||!d.clients)throw 0;DB=d;DB.sales=DB.sales||[];DB.moves=DB.moves||[];save();closeModal();render();toast('Backup importado');}catch(e){toast('Arquivo inválido');}};r.readAsText(f);},
+  async login(){const e=$('#le').value.trim(),pw=$('#lp').value;if(!sb){$('#lerr').textContent='Sem internet. Conecte e recarregue a página.';return;}if(!e||!pw){$('#lerr').textContent='Informe e-mail e senha';return;}
+    $('#lb').disabled=true;$('#lb').textContent='Entrando…';
+    const {data,error}=await sb.auth.signInWithPassword({email:e,password:pw});
+    if(error){$('#lb').disabled=false;$('#lb').textContent='Entrar';$('#lerr').textContent=/invalid/i.test(error.message)?'E-mail ou senha incorretos':'Não consegui entrar: '+error.message;return;}
+    session=data.session;screens=[];render();startRealtime();refreshAll();},
+  logout(){confirmBox('Sair','Sair da conta neste aparelho?'+(SYNC.out.length?`<br><b class="neg">Atenção: ${SYNC.out.length} alteração(ões) ainda não foram enviadas. Conecte à internet antes de sair.</b>`:''),'Sair',async()=>{await sb.auth.signOut();session=null;render();},true);},
   resetData(){confirmBox('Apagar tudo','Isso apaga produtos, clientes, vendas e fiados deste aparelho (inclusive os exemplos). Faça um backup antes se precisar.','Apagar tudo',()=>{DB={products:[],clients:[],sales:[],moves:[],v:2};save();resetSale();render();toast('Dados apagados');},true);},
   kp(k){if(!KP)return;if(/\d/.test(k)){if(KP.fresh)KP.d='';if(KP.d.length<9)KP.d=(KP.d+k).replace(/^0+/,'');}else if(k==='C')KP.d='';else if(k==='B')KP.d=(KP.fresh?'':KP.d.slice(0,-1));KP.fresh=false;$('#kpv').textContent='R$ '+num(parseInt(KP.d||'0'));},
   kpOk(){const v=parseInt(KP.d||'0'),cb=KP.onOk;closeModal();KP=null;cb(v);}
@@ -741,7 +850,7 @@ function finishSale(pays){
   pays.filter(p=>p.method==='fiado').forEach(p=>DB.moves.push({id:uid(),clientId:ui.clientId,type:'venda',amount:p.amount,date:now,method:'',saleId:id,parcels:p.parcels||null}));
   save();ui.lastSale=id;resetSale();screens=[{n:'sucesso',p:{}}];render();
 }
-render();
+if(CLOUD)cloudInit();else render();
 if('serviceWorker' in navigator&&location.protocol==='https:'){navigator.serviceWorker.register('sw.js').catch(()=>{});}
 </script>
 </body>
