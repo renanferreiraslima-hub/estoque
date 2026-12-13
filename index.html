@@ -233,19 +233,24 @@ function seed(){
 let DB;
 try{DB=JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){DB=null}
 if(!DB)DB=CLOUD?{products:[],clients:[],sales:[],moves:[],v:2}:seed();
+DB.pix=DB.pix||[];DB.cobr=DB.cobr||[];
 
 /* ================= SINCRONIZAÇÃO COM O SUPABASE ================= */
 const T={
  products:{t:'produtos',to:p=>({id:p.id,nome:p.name,preco:p.price|0,categoria:p.cat||'Outros',estoque:p.stock===''||p.stock==null?null:p.stock|0,codigo:p.code||''}),
    from:r=>({id:r.id,name:r.nome,price:r.preco,cat:r.categoria,stock:r.estoque??'',code:r.codigo||''})},
- clients:{t:'clientes',to:c=>({id:c.id,nome:c.name,telefone:c.phone||'',dia_vencimento:parseInt(c.due)||null,vencimento_tipo:c.dueType==='util'?'util':'dia',email:c.email||''}),
-   from:r=>({id:r.id,name:r.nome,phone:r.telefone||'',due:r.dia_vencimento||'',dueType:r.vencimento_tipo==='util'?'util':'dia',email:r.email||''})},
+ clients:{t:'clientes',to:c=>({id:c.id,nome:c.name,telefone:c.phone||'',dia_vencimento:parseInt(c.due)||null,vencimento_tipo:c.dueType==='util'?'util':'dia',email:c.email||'',conta_pix:c.pixAcc||null,nao_cobrar:!!c.noCharge}),
+   from:r=>({id:r.id,name:r.nome,phone:r.telefone||'',due:r.dia_vencimento||'',dueType:r.vencimento_tipo==='util'?'util':'dia',email:r.email||'',pixAcc:r.conta_pix||'',noCharge:!!r.nao_cobrar})},
+ pix:{t:'contas_pix',to:x=>({id:x.id,nome:x.name,chave:x.key,tipo:x.type,cidade:x.city||'BELFORD ROXO'}),
+   from:r=>({id:r.id,name:r.nome,key:r.chave,type:r.tipo,city:r.cidade})},
+ cobr:{t:'cobrancas',to:x=>({id:x.id,cliente_id:x.clientId,etapa:x.stage,vencimento:x.due,enviado_em:new Date(x.date).toISOString(),conta_pix:x.pix||null,valor:x.amount|0}),
+   from:r=>({id:r.id,clientId:r.cliente_id,stage:r.etapa,due:r.vencimento,date:+new Date(r.enviado_em),pix:r.conta_pix||'',amount:r.valor})},
  sales:{t:'vendas',to:s=>({id:s.id,data:new Date(s.date).toISOString(),itens:s.items,subtotal:s.sub|0,desconto:s.disc|0,taxa:s.fee|0,total:s.total|0,pagamentos:s.pays,cliente_id:s.clientId||null,cancelada:!!s.cancel}),
    from:r=>({id:r.id,date:+new Date(r.data),items:r.itens||[],sub:r.subtotal,disc:r.desconto,fee:r.taxa,total:r.total,pays:r.pagamentos||[],clientId:r.cliente_id,cancel:!!r.cancelada})},
  moves:{t:'fiado_lancamentos',to:m=>({id:m.id,cliente_id:m.clientId,tipo:m.type,valor:m.amount|0,data:new Date(m.date).toISOString(),forma:m.method||'',venda_id:m.saleId||null,parcelas:m.parcels||null,obs:m.obs||''}),
    from:r=>({id:r.id,clientId:r.cliente_id,type:r.tipo,amount:r.valor,date:+new Date(r.data),method:r.forma||'',saleId:r.venda_id,parcels:r.parcelas,obs:r.obs||''})}
 };
-const ORDER=['clients','products','sales','moves'];
+const ORDER=['clients','products','pix','sales','moves','cobr'];
 const norm1=(k,o)=>JSON.stringify(T[k].to(o));
 let SYNC={snap:{},out:[]};
 try{SYNC=JSON.parse(localStorage.getItem(KEY+'_sync'))||SYNC}catch(e){}
@@ -364,6 +369,43 @@ const ST_LBL={atrasada:'Atrasada',hoje:'Vence hoje',aberta:'Em aberto',paga:'Pag
 const saldoAt=(id,t)=>DB.moves.filter(m=>m.clientId===id&&m.date<=t).reduce((s,m)=>s+(m.type==='venda'?m.amount:-m.amount),0);
 const saldo=id=>DB.moves.filter(m=>m.clientId===id).reduce((s,m)=>s+(m.type==='venda'?m.amount:-m.amount),0);
 
+/* ================= PIX (BR Code estático "copia e cola") ================= */
+const asciiUp=(t,n)=>String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[^A-Z0-9 ]/g,'').replace(/\s+/g,' ').trim().slice(0,n);
+function pixKey(a){const k=String(a.key||'').trim();
+  if(a.type==='cpf'||a.type==='cnpj')return onlyDigits(k);
+  if(a.type==='telefone'){const d=onlyDigits(k);return '+'+(d.length<=11?'55'+d:d);}
+  if(a.type==='email')return k.toLowerCase();return k.toLowerCase();}
+function crc16(t){let c=0xFFFF;for(let i=0;i<t.length;i++){c^=t.charCodeAt(i)<<8;for(let j=0;j<8;j++)c=c&0x8000?((c<<1)^0x1021)&0xFFFF:(c<<1)&0xFFFF;}return c.toString(16).toUpperCase().padStart(4,'0');}
+function pixPayload(a,cents){const f=(id,v)=>id+p2(v.length)+v;
+  const mai=f('00','br.gov.bcb.pix')+f('01',pixKey(a));
+  let p=f('00','01')+f('26',mai)+f('52','0000')+f('53','986')+(cents>0?f('54',(cents/100).toFixed(2)):'')+f('58','BR')+f('59',asciiUp(a.name,25)||'ESTOQUE DA VALERIA')+f('60',asciiUp(a.city||'BELFORD ROXO',15))+f('62',f('05','***'))+'6304';
+  return p+crc16(p);}
+const PIX_T={cpf:'CPF',cnpj:'CNPJ',telefone:'Celular',email:'E-mail',aleatoria:'Chave aleatória'};
+function pixValid(type,k){const d=onlyDigits(k);
+  if(type==='cpf')return d.length===11;if(type==='cnpj')return d.length===14;if(type==='telefone')return d.length>=10&&d.length<=13;
+  if(type==='email')return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(k.trim());return k.trim().length>=20&&k.trim().length<=77;}
+
+/* ================= COBRANÇAS (no dia, 3 e 10 dias depois) ================= */
+const STG_LBL={d0:'Vence hoje',d3:'3 dias de atraso',d10:'10 dias de atraso'};
+function cobrInfo(c){const today=isoDay(Date.now());
+  const ps=parcelsOf(c.id).filter(p=>p.rest>0&&p.due<=today);if(!ps.length)return null;
+  const oldest=ps[0].due,late=Math.round((fromISO(today)-fromISO(oldest))/864e5);
+  const stage=late>=10?'d10':late>=3?'d3':'d0',sent=DB.cobr.filter(x=>x.clientId===c.id&&x.due===oldest).sort((a,b)=>b.date-a.date);
+  return {ps,oldest,late,stage,total:ps.reduce((s,p)=>s+p.rest,0),sent,pending:!sent.some(x=>x.stage===stage)};}
+function cobrList(){const out={hoje:[],feitas:[],off:0};
+  DB.clients.forEach(c=>{const i=cobrInfo(c);if(!i)return;if(c.noCharge){out.off++;return;}(i.pending?out.hoje:out.feitas).push({c,i});});
+  out.hoje.sort((a,b)=>b.i.late-a.i.late);out.feitas.sort((a,b)=>b.i.sent[0].date-a.i.sent[0].date);return out;}
+const dm=s=>{const d=fromISO(s);return p2(d.getDate())+'/'+p2(d.getMonth()+1)};
+function cobrMsg(c,i,acc){const n=(c.name||'').trim().split(/\s+/)[0],many=i.ps.length>1;
+  const lines=i.ps.map(p=>`• ${dm(p.due)} — ${brl(p.rest)}`).join('\n');
+  const pix=`💳 Pix em nome de *${acc.name}*\n\n${pixPayload(acc,i.total)}`;
+  if(i.stage==='d0')return `Oi, ${n}! 🌸\n\n`+(many?`Hoje vence sua parcela 🗓️ Seguem as parcelas em aberto:\n${lines}\n\n💰 Total: *${brl(i.total)}*`:`Hoje é o dia da sua parcela de *${brl(i.total)}* 🗓️`)
+    +`\n\nPra facilitar, segue o Pix copia e cola 👇\n\n${pix}\n\nSe já pagou, pode desconsiderar 😊💕\n*Estoque da Valéria* 🛍️`;
+  if(i.stage==='d3')return `Oi, ${n}, tudo bem? 🌷\n\n`+(many?`Ainda não identificamos o pagamento destas parcelas 🧾\n${lines}\n\n💰 Total: *${brl(i.total)}*`:`Ainda não identificamos o pagamento da parcela de *${dm(i.oldest)}* (${brl(i.total)}) 🧾`)
+    +`\n\nAconteceu alguma coisa? Se precisar, é só me chamar aqui 💬\n\nSegue o Pix 👇\n\n${pix}\n\n*Estoque da Valéria* 💕`;
+  return `Oi, ${n}! ⚠️\n\nSua parcela de *${dm(i.oldest)}* está em aberto há ${i.late} dias.`+(many?`\n${lines}`:'')
+    +`\n\n💰 Total em aberto: *${brl(i.total)}*\n\nPix pra pagamento 👇\n\n${pix}\n\nSe precisar combinar outra data, me responde aqui que a gente resolve 🤝\n*Estoque da Valéria* 🌸`;}
+
 /* ================= ESTADO DE TELA ================= */
 const ui={tab:'vender',vtab:'prod',search:'',cat:'',grid:false,typed:'',cart:[],disc:null,fee:0,clientId:null,split:false,pays:[],
   hideHome:true,hideFiado:false,ignoreZero:false,fSearch:null,fSort:'az',rep:'hoje',caixaDay:isoDay(Date.now()),lastSale:null,pickCb:null};
@@ -432,6 +474,7 @@ function home(){
    ${it('hist','Relatório de vendas','Consulte as vendas e cancele se precisar',"A.push('relatorio')")}
    ${it('book','Contas de clientes (fiado)','Saldo de cada cliente, extrato e baixa de pagamento',"A.push('fiado')")}
    ${it('cashreg','Controle de caixa','Quanto entrou hoje em cada forma de pagamento',"A.push('caixa')")}
+   ${(()=>{const n=cobrList().hoje.length;return it('wa',`Cobranças${n?` <span class="badge" style="position:static;margin-left:6px">${n}</span>`:''}`,n?`${n} cliente${n>1?'s':''} pra cobrar hoje no WhatsApp`:'Ninguém pra cobrar hoje',"A.push('cobrancas')");})()}
    ${CLOUD&&session&&backupDays()>=7?`<div class="card" style="padding:14px 16px;display:flex;gap:12px;align-items:center;border:1.5px solid #f0b35a"><span style="color:#b26a00">${ic('save')}</span><div class="grow" style="flex:1"><b>Backup da semana</b><div class="mut" style="font-size:12.5px">${backupDays()>900?'Você ainda não fez nenhum backup.':'Último backup há '+backupDays()+' dias.'} Guarde uma cópia dos dados.</div></div><button class="btn" style="width:auto;padding:0 16px;height:40px" onclick="A.exportData()">Fazer</button></div>`:''}
    ${deferredInstall?it('home','Instalar o app neste celular','Abre em tela cheia, com ícone na tela inicial','A.install()'):''}
   </div>${bnav()}`;
@@ -476,7 +519,7 @@ function gerenciar(){
   return `<div class="hdr"><span class="sp"></span><h1>Financeiro</h1><span class="sp"></span></div>
   <div class="body"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px">
   ${tile('cashreg','Controle de caixa',"A.push('caixa')")}${tile('book','Contas de clientes (fiado)',"A.push('fiado')")}
-  ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}${tile('print','Impressora',"A.push('impressora')")}${tile('box','Importar dados',"A.push('importar')")}</div>
+  ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}${tile('print','Impressora',"A.push('impressora')")}${tile('box','Importar dados',"A.push('importar')")}${tile('wa','Cobranças',"A.push('cobrancas')")}${tile('pix','Contas Pix',"A.push('pix')")}</div>
   <div class="card" style="padding:14px 16px;margin-top:0"><div class="mut sync" style="font-size:13px">${syncText()}</div>
   ${CLOUD&&session?`<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><span style="font-size:13px">${esc(session.user.email||'')}</span><button class="lnk" onclick="A.logout()">Sair</button></div>`:''}</div></div>${bnav()}`;
 }
@@ -898,9 +941,46 @@ S.impressora=()=>{
   <div style="height:30px"></div></div>`;
 };
 
+S.cobrancas=()=>{const L=cobrList();
+  const row=({c,i},done)=>`<div class="row"><div class="grow" onclick="A.push('cliente',{id:'${c.id}'})"><div class="t">${esc(c.name)} <span class="st ${i.stage==='d0'?'hoje':'atrasada'}">${STG_LBL[i.stage]}</span></div>
+    <div class="s">${i.ps.length>1?i.ps.length+' parcelas · desde '+dm(i.oldest):'Parcela de '+dm(i.oldest)}${done?` · cobrada em ${dm(isoDay(i.sent[0].date))} (${{d0:'no dia',d3:'3 dias',d10:'10 dias'}[i.sent[0].stage]})`:''}${c.phone?'':' · <span class="neg">sem telefone</span>'}</div></div>
+    <div class="right"><div class="money">${brl(i.total)}</div>${done?`<button class="lnk" style="padding:4px 0" onclick="A.cobrarCli('${c.id}')">Cobrar de novo</button>`:`<button class="btn" style="width:auto;height:34px;padding:0 14px;margin-top:4px;font-size:13px" onclick="A.cobrarCli('${c.id}')">Cobrar</button>`}</div></div>`;
+  return `${hdr('Cobranças',`<button class="ib" onclick="A.push('pix')">${ic('pix')}</button>`)}<div class="body">
+  ${!DB.pix.length?`<div class="card" style="padding:14px 16px;border:1.5px solid #f0b35a"><b>Cadastre as chaves Pix</b><div class="mut" style="font-size:12.5px;margin:4px 0 10px">A mensagem vai com o Pix copia e cola já com o valor.</div><button class="btn" onclick="A.push('pix')">Cadastrar chave Pix</button></div>`:''}
+  <div class="sec">Para cobrar hoje (${L.hoje.length})</div>${L.hoje.length?L.hoje.map(x=>row(x)).join(''):`<div class="empty" style="padding:24px">Ninguém pra cobrar agora 🌸</div>`}
+  ${L.feitas.length?`<div class="sec">Já cobradas (${L.feitas.length})</div>`+L.feitas.map(x=>row(x,1)).join(''):''}
+  <div class="mut" style="font-size:12px;padding:14px 16px;line-height:1.5">A cobrança vai no dia do vencimento, com 3 dias e com 10 dias de atraso. Depois disso a cliente fica só na lista de atrasadas.${L.off?` ${L.off} cliente${L.off>1?'s':''} com atraso marcada${L.off>1?'s':''} como “não cobrar”.`:''}</div>
+  <div style="height:40px"></div></div>`;};
+S.pix=()=>`${hdr('Contas Pix')}<div class="body">
+  ${DB.pix.length?DB.pix.map(a=>`<button class="row" onclick="A.pixForm('${a.id}')"><span style="color:var(--pri)">${ic('pix')}</span><div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${PIX_T[a.type]||''}: ${esc(a.key)} · ${DB.clients.filter(c=>c.pixAcc===a.id).length} cliente(s)</div></div><span class="chev">${ic('pencil',20)}</span></button>`).join(''):`<div class="empty">Nenhuma chave cadastrada</div>`}
+  <div class="mut" style="font-size:12.5px;padding:14px 16px;line-height:1.5">Na primeira cobrança de cada cliente você escolhe em nome de quem vai o Pix; a escolha fica salva no cadastro dela (dá pra trocar em Editar cliente).</div>
+  <div style="height:90px"></div></div><button class="fab" onclick="A.pixForm()">${ic('plus',28,2.4)}</button>`;
+
 /* ================= AÇÕES ================= */
 const A={
   back(){back();},
+  cobrarCli(id){const c=cli(id);if(!c)return;if(!c.phone){toast('Cliente sem telefone cadastrado');A.cliForm(id);return;}
+    if(!DB.pix.length){toast('Cadastre uma chave Pix primeiro');push('pix');return;}
+    let acc=DB.pix.find(a=>a.id===c.pixAcc);if(!acc&&DB.pix.length===1)acc=DB.pix[0];
+    if(acc){A.sendCobr(c,acc);return;}
+    sheet(`<div style="padding:4px 16px 4px;font-weight:600">Pix em nome de quem?</div><div class="mut" style="padding:0 16px 10px;font-size:12.5px">Fica salvo para ${esc(c.name.split(' ')[0])}; nas próximas não pergunto mais.</div>`
+      +DB.pix.map(a=>`<button class="row" onclick="A.pixPick('${c.id}','${a.id}')"><span style="color:var(--pri)">${ic('pix')}</span><div class="grow"><div class="t">${esc(a.name)}</div><div class="s">${PIX_T[a.type]}: ${esc(a.key)}</div></div></button>`).join(''));},
+  pixPick(cid,pid){A.back();const c=cli(cid),a=DB.pix.find(x=>x.id===pid);if(!c||!a)return;c.pixAcc=pid;save();A.sendCobr(c,a);},
+  sendCobr(c,acc){const i=cobrInfo(c);if(!i){toast('Nada vencido pra cobrar');return;}
+    const t=cobrMsg(c,i,acc);
+    DB.cobr.push({id:uid(),clientId:c.id,stage:i.stage,due:i.oldest,date:Date.now(),pix:acc.id,amount:i.total});save();
+    openLink(`https://wa.me/55${onlyDigits(c.phone)}?text=${encodeURIComponent(t)}`);render();toast('Cobrança registrada');},
+  pixForm(id){const a=id?DB.pix.find(x=>x.id===id):{name:'',type:'cpf',key:'',city:'BELFORD ROXO'};
+    formModal(id?'Editar chave Pix':'Nova chave Pix',`<label class="fld"><span>Nome do titular (como está no banco)</span><input id="xn" value="${esc(a.name)}" autocomplete="off"></label>
+    <label class="fld"><span>Tipo de chave</span><select id="xt">${Object.keys(PIX_T).map(k=>`<option value="${k}" ${a.type===k?'selected':''}>${PIX_T[k]}</option>`).join('')}</select></label>
+    <label class="fld"><span>Chave</span><input id="xk" value="${esc(a.key)}" autocomplete="off" autocapitalize="off"></label>
+    <label class="fld"><span>Cidade do titular</span><input id="xc" value="${esc(a.city||'BELFORD ROXO')}"></label>`,()=>{
+      const name=$('#xn').value.trim(),type=$('#xt').value,key=$('#xk').value.trim(),city=$('#xc').value.trim()||'BELFORD ROXO';
+      if(!name){toast('Informe o nome do titular');return;}if(!pixValid(type,key)){toast('Chave inválida para o tipo '+PIX_T[type]);return;}
+      if(id)Object.assign(a,{name,type,key,city});else DB.pix.push({id:uid(),name,type,key,city});save();closeModal();render();toast('Chave Pix salva');
+    },id?`<button class="lnk" style="color:var(--neg)" onclick="A.delPix('${id}')">Excluir</button>`:'');},
+  delPix(id){closeModal();confirmBox('Excluir chave Pix','As clientes que usavam essa chave vão escolher de novo na próxima cobrança.','Excluir',()=>{DB.pix=DB.pix.filter(a=>a.id!==id);DB.clients.forEach(c=>{if(c.pixAcc===id)c.pixAcc='';});save();render();},true);},
+
   push,tab:setTab,
   hideHome(){ui.hideHome=!ui.hideHome;render();},
   vtab(t){ui.vtab=t;render();},
@@ -994,11 +1074,13 @@ const A={
      <select id="fdt" style="flex:1" onchange="A.dueHint()"><option value="dia" ${c.dueType!=='util'?'selected':''}>Todo dia do mês</option><option value="util" ${c.dueType==='util'?'selected':''}>Dia útil do mês</option></select>
      <input id="fd" inputmode="numeric" style="width:72px;text-align:center" value="${c.due||''}" placeholder="dia" oninput="A.dueHint()"></div>
      <div class="mut" id="fdh" style="font-size:12px;margin-top:6px"></div></div>
-    <label class="fld"><span>E-mail</span><input id="fe" inputmode="email" value="${esc(c.email)}"></label>`,()=>{
+    <label class="fld"><span>E-mail</span><input id="fe" inputmode="email" value="${esc(c.email)}"></label>
+    ${DB.pix.length>1?`<label class="fld"><span>Pix da cobrança</span><select id="fx"><option value="">Perguntar na primeira cobrança</option>${DB.pix.map(a=>`<option value="${a.id}" ${c.pixAcc===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label>`:''}
+    <label class="chk" style="padding:4px 0 8px;border:0"><input type="checkbox" id="fnc" ${c.noCharge?'checked':''}>Não mandar cobrança pra esta cliente</label>`,()=>{
       const name=$('#fn').value.trim();if(!name){toast('Informe o nome');return;}
       const dueType=$('#fdt').value==='util'?'util':'dia';
       const due=dueType==='util'?Math.min(22,Math.max(1,parseInt($('#fd').value)||5)):(Math.min(31,Math.max(0,parseInt($('#fd').value)||0))||'');
-      const data={name,phone:onlyDigits($('#fp').value),due,dueType,email:$('#fe').value.trim()};
+      const data={name,phone:onlyDigits($('#fp').value),due,dueType,email:$('#fe').value.trim(),noCharge:$('#fnc').checked};if($('#fx'))data.pixAcc=$('#fx').value;
       let cid=id;if(id)Object.assign(c,data);else{cid=uid();DB.clients.push({id:cid,...data});}
       save();closeModal();
       if(fromPicker){A.selClient(cid);}else render();toast(id?'Cliente atualizado':'Cliente cadastrado');
@@ -1080,7 +1162,7 @@ const A={
     <label class="row" style="cursor:pointer"><span style="color:var(--pri)">${ic('box')}</span><div class="grow">Importar backup</div><input type="file" accept=".json,application/json" style="display:none" onchange="A.importData(this.files[0])"></label>
     ${CLOUD?'':`<button class="row" onclick="A.back();A.resetData()"><span style="color:var(--neg)">${ic('trash')}</span><div class="grow neg">Apagar tudo e começar do zero</div></button>`}`);},
   exportData(){try{localStorage.setItem(BKEY,Date.now())}catch(e){}setTimeout(()=>{render.keep=true;render();},300);const b=new Blob([JSON.stringify(DB,null,1)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`estoque-valeria-${isoDay(Date.now())}.json`;document.body.appendChild(a);a.click();a.remove();},
-  importData(f){if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.products||!d.clients)throw 0;DB=d;DB.sales=DB.sales||[];DB.moves=DB.moves||[];save();closeModal();render();toast('Backup importado');}catch(e){toast('Arquivo inválido');}};r.readAsText(f);},
+  importData(f){if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.products||!d.clients)throw 0;DB=d;DB.sales=DB.sales||[];DB.moves=DB.moves||[];DB.pix=DB.pix||[];DB.cobr=DB.cobr||[];save();closeModal();render();toast('Backup importado');}catch(e){toast('Arquivo inválido');}};r.readAsText(f);},
   async login(){const e=$('#le').value.trim(),pw=$('#lp').value;if(!sb){$('#lerr').textContent='Sem internet. Conecte e recarregue a página.';return;}if(!e||!pw){$('#lerr').textContent='Informe e-mail e senha';return;}
     $('#lb').disabled=true;$('#lb').textContent='Entrando…';
     const {data,error}=await sb.auth.signInWithPassword({email:e,password:pw});
