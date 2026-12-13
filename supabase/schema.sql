@@ -102,3 +102,6 @@ exception when duplicate_object then null; end $$;
 
 -- Observação nos lançamentos do fiado (ex.: saldo trazido do sistema antigo)
 alter table public.fiado_lancamentos add column if not exists obs text not null default '';
+
+-- Condição de pagamento do cliente: todo dia X ou Xº dia útil
+alter table public.clientes add column if not exists vencimento_tipo text not null default 'dia' check (vencimento_tipo in ('dia','util'));
