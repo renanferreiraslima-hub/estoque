@@ -398,13 +398,13 @@ function cobrList(){const out={hoje:[],feitas:[],off:0};
 const dm=s=>{const d=fromISO(s);return p2(d.getDate())+'/'+p2(d.getMonth()+1)};
 function cobrMsg(c,i,acc){const n=(c.name||'').trim().split(/\s+/)[0],many=i.ps.length>1;
   const lines=i.ps.map(p=>`• ${dm(p.due)} — ${brl(p.rest)}`).join('\n');
-  const pix=`💳 Pix em nome de *${acc.name}*\n\n${pixPayload(acc,i.total)}`;
+  const pix=`💳 Pix em nome de *${acc.name}*\nChave ${PIX_T[acc.type]}: ${pixKey(acc)}\n\nNa próxima mensagem vai o código *copia e cola* sozinho, é só copiar ele inteiro 😉`;
   if(i.stage==='d0')return `Oi, ${n}! 🌸\n\n`+(many?`Hoje vence sua parcela 🗓️ Seguem as parcelas em aberto:\n${lines}\n\n💰 Total: *${brl(i.total)}*`:`Hoje é o dia da sua parcela de *${brl(i.total)}* 🗓️`)
-    +`\n\nPra facilitar, segue o Pix copia e cola 👇\n\n${pix}\n\nSe já pagou, pode desconsiderar 😊💕\n*Estoque da Valéria* 🛍️`;
+    +`\n\nPra facilitar, segue o Pix 👇\n${pix}\n\nSe já pagou, pode desconsiderar 😊💕\n*Estoque da Valéria* 🛍️`;
   if(i.stage==='d3')return `Oi, ${n}, tudo bem? 🌷\n\n`+(many?`Ainda não identificamos o pagamento destas parcelas 🧾\n${lines}\n\n💰 Total: *${brl(i.total)}*`:`Ainda não identificamos o pagamento da parcela de *${dm(i.oldest)}* (${brl(i.total)}) 🧾`)
-    +`\n\nAconteceu alguma coisa? Se precisar, é só me chamar aqui 💬\n\nSegue o Pix 👇\n\n${pix}\n\n*Estoque da Valéria* 💕`;
+    +`\n\nAconteceu alguma coisa? Se precisar, é só me chamar aqui 💬\n\nSegue o Pix 👇\n${pix}\n\n*Estoque da Valéria* 💕`;
   return `Oi, ${n}! ⚠️\n\nSua parcela de *${dm(i.oldest)}* está em aberto há ${i.late} dias.`+(many?`\n${lines}`:'')
-    +`\n\n💰 Total em aberto: *${brl(i.total)}*\n\nPix pra pagamento 👇\n\n${pix}\n\nSe precisar combinar outra data, me responde aqui que a gente resolve 🤝\n*Estoque da Valéria* 🌸`;}
+    +`\n\n💰 Total em aberto: *${brl(i.total)}*\n\nPix pra pagamento 👇\n${pix}\n\nSe precisar combinar outra data, me responde aqui que a gente resolve 🤝\n*Estoque da Valéria* 🌸`;}
 
 /* ================= ESTADO DE TELA ================= */
 const ui={tab:'vender',vtab:'prod',search:'',cat:'',grid:false,typed:'',cart:[],disc:null,fee:0,clientId:null,split:false,pays:[],
@@ -969,7 +969,11 @@ const A={
   sendCobr(c,acc){const i=cobrInfo(c);if(!i){toast('Nada vencido pra cobrar');return;}
     const t=cobrMsg(c,i,acc);
     DB.cobr.push({id:uid(),clientId:c.id,stage:i.stage,due:i.oldest,date:Date.now(),pix:acc.id,amount:i.total});save();
-    openLink(`https://wa.me/55${onlyDigits(c.phone)}?text=${encodeURIComponent(t)}`);render();toast('Cobrança registrada');},
+    openLink(`https://wa.me/55${onlyDigits(c.phone)}?text=${encodeURIComponent(t)}`);render();A.pixStep(c.id,acc.id,i.total);},
+  pixStep(cid,pid,cents){const c=cli(cid),a=DB.pix.find(x=>x.id===pid);if(!c||!a)return;window.__pixCode=pixPayload(a,cents);
+    sheet(`<div style="padding:4px 16px 6px;font-weight:600">Agora mande o código Pix</div><div class="mut" style="padding:0 16px 12px;font-size:12.5px">Volte aqui depois de enviar a primeira mensagem. O código vai sozinho numa mensagem, pra cliente copiar e colar no banco.</div>
+      <div style="padding:0 16px 14px"><button class="btn" onclick="openLink('https://wa.me/55${onlyDigits(c.phone)}?text='+encodeURIComponent(window.__pixCode));A.back()">${ic('wa')} Mandar código Pix (${brl(cents)})</button>
+      <button class="btn out" style="margin-top:10px" onclick="navigator.clipboard.writeText(window.__pixCode).then(()=>toast('Código copiado'),()=>toast('Não consegui copiar'))">Copiar código</button></div>`);},
   pixForm(id){const a=id?DB.pix.find(x=>x.id===id):{name:'',type:'cpf',key:'',city:'BELFORD ROXO'};
     formModal(id?'Editar chave Pix':'Nova chave Pix',`<label class="fld"><span>Nome do titular (como está no banco)</span><input id="xn" value="${esc(a.name)}" autocomplete="off"></label>
     <label class="fld"><span>Tipo de chave</span><select id="xt">${Object.keys(PIX_T).map(k=>`<option value="${k}" ${a.type===k?'selected':''}>${PIX_T[k]}</option>`).join('')}</select></label>
