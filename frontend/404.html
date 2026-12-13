@@ -533,7 +533,8 @@ function home(){
    <div class="mut sync" style="font-size:11px;margin-top:6px">${syncText()}</div>
    <div style="font-size:22px;margin-top:4px;font-weight:500">${ui.hideHome?'R$ ••••••':brl(tot)}</div></div>
    <button class="ib" style="color:var(--pri)" onclick="A.hideHome()">${ic(ui.hideHome?'eye':'eyeoff')}</button></div>
-   <button class="btn" style="margin-top:16px" onclick="A.tab('vender')">Iniciar venda</button></div></div>
+   <button class="btn" style="margin-top:16px" onclick="A.tab('vender')">Iniciar venda</button>
+   <button class="btn out" style="margin-top:10px;display:flex;align-items:center;justify-content:center;gap:8px" onclick="A.receber()">${ic('recv',20)} Receber pagamento</button></div></div>
    ${it('box','Cadastro de produtos','Cadastre seus produtos e controle o estoque',"A.tab('produtos')")}
    ${it('hist','Relatório de vendas','Consulte as vendas e cancele se precisar',"A.push('relatorio')")}
    ${it('book','Contas de clientes (fiado)','Saldo de cada cliente, extrato e baixa de pagamento',"A.push('fiado')")}
@@ -560,7 +561,7 @@ function vender(){
     <div style="background:#fff"><select class="sel" onchange="A.cat(this.value)"><option value="">Todos os produtos</option>${CATS.map(c=>`<option ${ui.cat===c?'selected':''}>${c}</option>`).join('')}</select></div>
     <div class="body" id="plist">${prodList()}</div>`;
   }
-  return `<div class="hdr">${logo()}<button class="ib" onclick="A.push('relatorio')">${ic('hist')}</button><button class="ib" onclick="A.resumo()">${ic('clip')}</button><button class="ib" onclick="A.push('fiado')">${ic('user')}</button></div>
+  return `<div class="hdr">${logo()}<button class="ib" title="Receber pagamento" onclick="A.receber()">${ic('recv')}</button><button class="ib" onclick="A.push('relatorio')">${ic('hist')}</button><button class="ib" onclick="A.resumo()">${ic('clip')}</button><button class="ib" onclick="A.push('fiado')">${ic('user')}</button></div>
   <div class="tabs"><button class="${ui.vtab==='tec'?'on':''}" onclick="A.vtab('tec')">TECLADO</button><button class="${ui.vtab==='prod'?'on':''}" onclick="A.vtab('prod')">PRODUTO E SERVIÇO</button></div>
   ${body}
   <div class="bar"><button class="cartb" onclick="A.resumo()">${ic('cart',26)}${t.count?`<span class="badge">${t.count}</span>`:''}</button>
@@ -1048,6 +1049,8 @@ S.conferir=p=>{const a=DB.accs.find(x=>x.id===p.id);if(!a)return hdr('Conta');co
   return `${hdr(esc(a.name))}<div class="body">
   <div class="rot ok" style="font-size:13.5px;line-height:1.45">📲 Abra o extrato <b>${esc(a.name)}</b> e confira o que entrou ${since?`desde <b>${WD[new Date(since).getDay()].replace('.','')} ${dm(isoDay(since))} às ${fHM(since)}</b>`:'nos últimos dias'}. Pra cada pagamento de fiado, toque em quem pagou.${k?`<div style="margin-top:6px;color:var(--ok)">✓ Conferida por ${esc(k.by)} às ${fHM(k.at)}</div>`:''}</div>
   ${mine.length?`<div class="sec">Baixas desta conta hoje (${mine.length} · ${brl(mine.reduce((s,m)=>s+m.amount,0))})</div>`+mine.map(m=>{const c=cli(m.clientId);return `<div class="row"><div class="grow"><div class="t">${esc(c?c.name:'?')}</div><div class="s">${fHM(m.date)} · ainda deve ${brl(c?Math.max(0,saldo(c.id)):0)}</div></div><b class="pos" style="margin-right:4px">${brl(m.amount)}</b>${c&&c.phone?`<button class="ib" style="color:var(--pri)" onclick="A.reciboZap('${m.id}')">${ic('wa',20)}</button>`:''}<button class="ib" onclick="A.confUndo('${m.id}')">${ic('x',18)}</button></div>`;}).join(''):''}
+  ${(()=>{const from=since||Date.now()-3*864e5,bal=a.method==='dinheiro'?[]:DB.moves.filter(m=>m.type==='pagamento'&&!m.acc&&m.method===a.method&&m.date>=from).sort((x,y)=>y.date-x.date);if(!bal.length)return '';
+    return `<div class="sec">Já baixados no balcão (${METH[a.method]}) — não lance de novo</div>`+bal.map(m=>{const c=cli(m.clientId);return `<div class="row" style="opacity:.8"><div class="grow"><div class="t">${esc(c?c.name:'?')}</div><div class="s">${WD[new Date(m.date).getDay()].replace('.','')} ${dm(isoDay(m.date))} ${fHM(m.date)} · registrado na loja</div></div><b class="pos">${brl(m.amount)}</b></div>`;}).join('');})()}
   <div class="search" style="position:sticky;top:0;z-index:2"><input id="cq" placeholder="Valor que caiu (ex: 45,90) ou nome" inputmode="text" oninput="$('#clist').innerHTML=confList('${a.id}')" autocomplete="off"><button class="ib" onclick="$('#cq').value='';$('#clist').innerHTML=confList('${a.id}')">${ic('x',20)}</button></div>
   <div id="clist">${confList(a.id)}</div><div style="height:100px"></div></div>
   <div class="bar"><button class="btn" style="${k?'background:var(--ok)':''}" onclick="A.confDone('${a.id}')">${k?'✓ Conferida — conferir de novo':'✓ Conferi o extrato desta conta'}</button></div>`;};
@@ -1056,9 +1059,22 @@ S.contas=()=>`${hdr('Contas conferidas')}<div class="body"><div class="mut" styl
    <button class="ib" onclick="A.accMove('${a.id}',-1)">${ic('chevd',20)}</button></div>`).join('')||'<div class="empty">Nenhuma conta</div>'}
   <div class="chips2" style="padding-top:14px">${ACC_SUG.filter(n=>!DB.accs.some(a=>a.name===n)).map(n=>`<button onclick="A.accQuick('${n}')">+ ${n}</button>`).join('')}</div><div style="height:90px"></div></div><button class="fab" onclick="A.accForm()">${ic('plus',28,2.4)}</button>`;
 
+function recList(q){q=(q||'').trim();const nq=norm(q),dq=onlyDigits(q),today=isoDay(Date.now());
+  const cs=DB.clients.map(c=>({c,s:saldo(c.id)})).filter(({c,s})=>q?(norm(c.name).includes(nq)||(dq.length>=3&&onlyDigits(c.phone).includes(dq))):s>0).sort((a,b)=>a.c.name.localeCompare(b.c.name,'pt-BR'));
+  if(!cs.length)return `<div class="empty">${q?'Nenhum cliente encontrado':'Ninguém com conta em aberto'}</div>`;
+  return cs.map(({c,s})=>{const late=s>0&&parcelsOf(c.id).some(p=>p.rest>0&&p.due<today);
+    return `<button class="row" onclick="A.recCli('${c.id}')"><span class="av">${esc(initials(c.name))}</span><div class="grow"><div class="t">${esc(c.name)} ${late?'<span class="st atrasada">Atrasado</span>':''}</div><div class="s">${c.phone?fPhone(c.phone):'sem telefone'}</div></div><span class="money ${s>0?'pos':''}">${brl(s)}</span></button>`;}).join('')+'<div style="height:60px"></div>';}
+S.receber=()=>`<div class="hdr" style="background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.1)"><button class="ib" style="color:var(--pri)" onclick="A.back()">${ic('back')}</button>
+  <input id="rq" placeholder="Quem está pagando?" oninput="$('#rlist').innerHTML=recList(this.value)" autocomplete="off"></div>
+  <div class="sec">Clientes com conta em aberto</div><div class="body" id="rlist">${recList('')}</div>`;
+
 /* ================= AÇÕES ================= */
 const A={
   back(){back();},
+  receber(){push('receber');setTimeout(()=>$('#rq')&&$('#rq').focus(),80);},
+  recCli(id){const today=isoDay(Date.now()),ps=parcelsOf(id).filter(p=>p.rest>0),venc=ps.filter(p=>p.due<=today).reduce((a,p)=>a+p.rest,0);
+    const val=venc||(ps[0]&&ps[0].rest)||Math.max(0,saldo(id));screens.pop();push('baixa',{id,val,quick:1});},
+
   accQuick(name){if(DB.accs.some(a=>a.name===name)){toast('Já está na lista');return;}DB.accs.push({id:uid(),name,method:/maquin/i.test(name)?'credito':'pix',order:DB.accs.length,active:true});save();render();toast(name+' adicionada');},
   accForm(id){const a=id?DB.accs.find(x=>x.id===id):{name:'',method:'pix',active:true};
     formModal(id?'Editar conta':'Nova conta',`<label class="fld"><span>Nome (ex: Nubank Ingrid)</span><input id="an" value="${esc(a.name)}" autocomplete="off"></label>
@@ -1241,7 +1257,7 @@ const A={
   baixaSet(v){screens[screens.length-1].p.val=v;render();},
   baixaVal(){const top=screens[screens.length-1].p;openKeypad({label:'VALOR RECEBIDO',value:top.val,onOk:v=>{top.val=v;render();}});},
   baixa(m){const top=screens[screens.length-1].p;if(!top.val){toast('Informe o valor recebido');A.baixaVal();return;}
-    DB.moves.push({id:uid(),clientId:top.id,type:'pagamento',amount:top.val,date:Date.now(),method:m,saleId:null});save();screens.pop();const mv=DB.moves[DB.moves.length-1];screens.push({n:'recibo',p:{id:mv.id}});render();if(PS.autoRec)sendPrint(cupomRecibo(mv));},
+    DB.moves.push({id:uid(),clientId:top.id,type:'pagamento',amount:top.val,date:Date.now(),method:m,saleId:null});save();screens.pop();const mv=DB.moves[DB.moves.length-1];screens.push({n:'recibo',p:{id:mv.id}});render();if(PS.autoRec)sendPrint(cupomRecibo(mv));if(top.quick){const c=cli(mv.clientId);if(c&&c.phone)A.reciboZap(mv.id);}},
   estornar(mid){confirmBox('Estornar pagamento','O valor volta para a conta da cliente. Desfazer esse pagamento?','Estornar',()=>{DB.moves=DB.moves.filter(x=>x.id!==mid);save();pop();toast('Pagamento estornado');},true);},
   reciboTxt(mid){const m=DB.moves.find(x=>x.id===mid),c=cli(m.clientId),r=reciboData(m);
     let t=`*Estoque da Valéria*\n*Comprovante de recebimento*\n${fDT(m.date)}\n\nCliente: ${c.name}\nValor recebido: *${brl(m.amount)}*\nForma: ${METH[m.method]||''}\n\n${r.rest>0?`Saldo restante: *${brl(r.rest)}*`:r.rest<0?`Crédito a favor: *${brl(-r.rest)}*`:'*Conta quitada!* 🎉'}`;
