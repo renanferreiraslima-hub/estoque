@@ -77,3 +77,25 @@ begin
     end;
   end loop;
 end $$;
+
+-- Fila de impressão: os celulares mandam, o celular fixo da loja imprime.
+create table if not exists public.impressoes (
+  id text primary key,
+  tipo text not null default 'cupom',
+  titulo text not null default '',
+  formato text not null default 'escpos' check (formato in ('escpos','tspl')),
+  dados text not null,
+  status text not null default 'pendente' check (status in ('pendente','impresso')),
+  criado_em timestamptz not null default now(),
+  impresso_em timestamptz,
+  criado_por uuid default auth.uid()
+);
+create index if not exists impressoes_status_idx on public.impressoes(status, criado_em);
+alter table public.impressoes enable row level security;
+drop policy if exists equipe_tudo on public.impressoes;
+create policy equipe_tudo on public.impressoes for all to authenticated using (true) with check (true);
+grant select, insert, update, delete on public.impressoes to authenticated;
+revoke all on public.impressoes from anon;
+do $$ begin
+  alter publication supabase_realtime add table public.impressoes;
+exception when duplicate_object then null; end $$;
