@@ -242,8 +242,8 @@ const T={
    from:r=>({id:r.id,name:r.nome,phone:r.telefone||'',due:r.dia_vencimento||'',email:r.email||''})},
  sales:{t:'vendas',to:s=>({id:s.id,data:new Date(s.date).toISOString(),itens:s.items,subtotal:s.sub|0,desconto:s.disc|0,taxa:s.fee|0,total:s.total|0,pagamentos:s.pays,cliente_id:s.clientId||null,cancelada:!!s.cancel}),
    from:r=>({id:r.id,date:+new Date(r.data),items:r.itens||[],sub:r.subtotal,disc:r.desconto,fee:r.taxa,total:r.total,pays:r.pagamentos||[],clientId:r.cliente_id,cancel:!!r.cancelada})},
- moves:{t:'fiado_lancamentos',to:m=>({id:m.id,cliente_id:m.clientId,tipo:m.type,valor:m.amount|0,data:new Date(m.date).toISOString(),forma:m.method||'',venda_id:m.saleId||null,parcelas:m.parcels||null}),
-   from:r=>({id:r.id,clientId:r.cliente_id,type:r.tipo,amount:r.valor,date:+new Date(r.data),method:r.forma||'',saleId:r.venda_id,parcels:r.parcelas})}
+ moves:{t:'fiado_lancamentos',to:m=>({id:m.id,cliente_id:m.clientId,tipo:m.type,valor:m.amount|0,data:new Date(m.date).toISOString(),forma:m.method||'',venda_id:m.saleId||null,parcelas:m.parcels||null,obs:m.obs||''}),
+   from:r=>({id:r.id,clientId:r.cliente_id,type:r.tipo,amount:r.valor,date:+new Date(r.data),method:r.forma||'',saleId:r.venda_id,parcels:r.parcelas,obs:r.obs||''})}
 };
 const ORDER=['clients','products','sales','moves'];
 const norm1=(k,o)=>JSON.stringify(T[k].to(o));
@@ -417,6 +417,8 @@ function home(){
    ${it('hist','Relatório de vendas','Consulte as vendas e cancele se precisar',"A.push('relatorio')")}
    ${it('book','Contas de clientes (fiado)','Saldo de cada cliente, extrato e baixa de pagamento',"A.push('fiado')")}
    ${it('cashreg','Controle de caixa','Quanto entrou hoje em cada forma de pagamento',"A.push('caixa')")}
+   ${CLOUD&&session&&backupDays()>=7?`<div class="card" style="padding:14px 16px;display:flex;gap:12px;align-items:center;border:1.5px solid #f0b35a"><span style="color:#b26a00">${ic('save')}</span><div class="grow" style="flex:1"><b>Backup da semana</b><div class="mut" style="font-size:12.5px">${backupDays()>900?'Você ainda não fez nenhum backup.':'Último backup há '+backupDays()+' dias.'} Guarde uma cópia dos dados.</div></div><button class="btn" style="width:auto;padding:0 16px;height:40px" onclick="A.exportData()">Fazer</button></div>`:''}
+   ${deferredInstall?it('home','Instalar o app neste celular','Abre em tela cheia, com ícone na tela inicial','A.install()'):''}
   </div>${bnav()}`;
 }
 function vender(){
@@ -459,7 +461,7 @@ function gerenciar(){
   return `<div class="hdr"><span class="sp"></span><h1>Financeiro</h1><span class="sp"></span></div>
   <div class="body"><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:14px">
   ${tile('cashreg','Controle de caixa',"A.push('caixa')")}${tile('book','Contas de clientes (fiado)',"A.push('fiado')")}
-  ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}${tile('print','Impressora',"A.push('impressora')")}</div>
+  ${tile('hist','Relatório de vendas',"A.push('relatorio')")}${tile('save','Backup dos dados','A.backup()')}${tile('print','Impressora',"A.push('impressora')")}${tile('box','Importar dados',"A.push('importar')")}</div>
   <div class="card" style="padding:14px 16px;margin-top:0"><div class="mut sync" style="font-size:13px">${syncText()}</div>
   ${CLOUD&&session?`<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px"><span style="font-size:13px">${esc(session.user.email||'')}</span><button class="lnk" onclick="A.logout()">Sair</button></div>`:''}</div></div>${bnav()}`;
 }
@@ -610,7 +612,7 @@ S.cliente=p=>{
    ${p.from||p.to?`<div class="sec" style="display:flex;justify-content:space-between;align-items:center">Período filtrado<button class="lnk" style="padding:0" onclick="A.periodClear()">limpar</button></div>`:''}
    ${(()=>{const op=parcelsOf(c.id).filter(p=>p.rest>0);if(!op.length)return '';
      return `<div class="sec">Parcelas em aberto</div>`+op.map(p=>`<div class="row"><div class="grow"><div class="t">${p.n}/${p.of} · vence ${fShort(p.due)}</div><div class="s">Compra de ${fDate(p.saleDate)}</div></div><div class="right"><div class="money">${brl(p.rest)}</div><span class="st ${p.st}">${ST_LBL[p.st]}</span></div></div>`).join('')+`<div class="sec">Movimentações</div>`;})()}
-   ${mv.length?mv.map(m=>`<button class="mv" onclick="A.mvDetail('${m.id}')"><div class="d">${fDate(m.date)}</div><div class="l"><span>${m.type==='venda'?'Venda':'Pagamento'}</span><span class="${m.type==='venda'?'neg':'pos'}">${m.type==='venda'?'+ ':'- '}${brl(m.amount)}</span></div>${m.type==='pagamento'?`<div style="font-size:14px;margin-top:4px">${METH[m.method]||''}</div>`:''}${m.parcels&&m.parcels.length>1?`<div class="mut" style="font-size:12.5px;margin-top:4px">${m.parcels.length}x · ${m.parcels.map(q=>fShort(q.due).slice(0,5)).join(', ')}</div>`:''}</button>`).join(''):`<div class="empty">Nenhuma movimentação</div>`}
+   ${mv.length?mv.map(m=>`<button class="mv" onclick="A.mvDetail('${m.id}')"><div class="d">${fDate(m.date)}</div><div class="l"><span>${m.obs&&/anterior/i.test(m.obs)?(m.type==='venda'?'Saldo anterior':'Crédito anterior'):m.type==='venda'?'Venda':'Pagamento'}</span><span class="${m.type==='venda'?'neg':'pos'}">${m.type==='venda'?'+ ':'- '}${brl(m.amount)}</span></div>${m.type==='pagamento'&&m.method?`<div style="font-size:14px;margin-top:4px">${METH[m.method]||''}</div>`:''}${m.obs?`<div class="mut" style="font-size:12.5px;margin-top:4px">${esc(m.obs)}</div>`:''}${m.parcels&&m.parcels.length>1?`<div class="mut" style="font-size:12.5px;margin-top:4px">${m.parcels.length}x · ${m.parcels.map(q=>fShort(q.due).slice(0,5)).join(', ')}</div>`:''}</button>`).join(''):`<div class="empty">Nenhuma movimentação</div>`}
    <div style="height:90px"></div></div>
   <button class="fab" onclick="A.push('baixa',{id:'${c.id}',val:${Math.max(0,s)}})">${ic('plus',28,2.4)}</button>`;
 };
@@ -677,6 +679,53 @@ async function startScan(onCode){
     const tick=async()=>{if(!scanStream)return;try{const r=await det.detect(v);if(r.length){const code=r[0].rawValue;closeModal();onCode(code);return;}}catch(e){}scanLoop=requestAnimationFrame(tick);};tick();
   }catch(e){closeModal();toast('Não consegui abrir a câmera');}
 }
+
+/* ================= IMPORTAÇÃO (planilha / sistema antigo) ================= */
+const IMP={cli:'',prod:''};
+function splitLine(l,sep){const out=[];let cur='',q=false;for(let i=0;i<l.length;i++){const ch=l[i];
+  if(ch==='"'){if(q&&l[i+1]==='"'){cur+='"';i++;}else q=!q;}else if(ch===sep&&!q){out.push(cur);cur='';}else cur+=ch;}
+  out.push(cur);return out.map(x=>x.trim());}
+function parseTable(txt){
+  const lines=String(txt||'').replace(/\r/g,'').split('\n').filter(l=>l.trim());if(!lines.length)return {header:null,rows:[]};
+  const f=lines[0],sep=f.includes('\t')?'\t':f.includes(';')?';':',';
+  let rows=lines.map(l=>splitLine(l,sep));
+  const h=rows[0].map(norm),isH=h.some(x=>/^(nome|cliente|produto|telefone|contato|preco|valor|saldo|codigo|estoque|categoria|vencimento|dia)/.test(x));
+  return {header:isH?h:null,rows:isH?rows.slice(1):rows};}
+function colIdx(header,names,def){if(!header)return def;const i=header.findIndex(h=>names.some(n=>h.startsWith(n)));return i;}
+function readClients(txt){const {header,rows}=parseTable(txt);
+  const iN=colIdx(header,['nome','cliente'],0),iT=colIdx(header,['telefone','contato','celular','whats'],1),iD=colIdx(header,['dia','vencimento'],2),iS=colIdx(header,['saldo','valor','devendo','debito'],3);
+  const seen=new Set();return rows.map(r=>({name:(r[iN]||'').trim(),phone:onlyDigits(r[iT]),due:Math.min(31,Math.max(0,parseInt(r[iD])||0))||'',saldo:iS>=0?parseMoney(r[iS]):0})).filter(x=>x.name&&!seen.has(norm(x.name))&&seen.add(norm(x.name)));}
+function readProducts(txt){const {header,rows}=parseTable(txt);
+  const iN=colIdx(header,['nome','produto','descricao'],0),iP=colIdx(header,['preco','valor'],1),iC=colIdx(header,['codigo','cod','barra','ean'],2),iE=colIdx(header,['estoque','qtd','quantidade'],3),iK=colIdx(header,['categoria','grupo'],4);
+  const cat=s=>{const n=norm(s);return CATS.find(c=>norm(c)===n)||(n?'Outros':'Moda');};
+  const seen=new Set();return rows.map(r=>({name:(r[iN]||'').trim(),price:iP>=0?parseMoney(r[iP]):0,code:iC>=0?onlyDigits(r[iC])||(r[iC]||'').trim():'',stock:iE>=0&&String(r[iE]||'').trim()!==''?parseInt(r[iE])||0:'',cat:iK>=0?cat(r[iK]):'Outros'})).filter(x=>x.name&&!seen.has(norm(x.name))&&seen.add(norm(x.name)));}
+function impPreview(kind){
+  const el=$('#imp_'+kind);if(!el)return;
+  if(kind==='cli'){const cs=readClients(IMP.cli);if(!cs.length){el.innerHTML='';return;}
+    const dup=cs.filter(c=>DB.clients.some(x=>norm(x.name)===norm(c.name))).length,tot=cs.reduce((s,c)=>s+Math.max(0,c.saldo),0);
+    el.innerHTML=`<div style="font-size:13px;margin:10px 0 6px"><b>${cs.length}</b> clientes · saldo total <b>${brl(tot)}</b>${dup?` · <span class="neg">${dup} já cadastrados (serão pulados)</span>`:''}</div>`+
+      cs.slice(0,5).map(c=>`<div class="kv" style="padding:4px 0;border-bottom:1px solid var(--line)"><span>${esc(c.name)} <span class="mut">${c.phone?fPhone(c.phone):''}${c.due?' · dia '+c.due:''}</span></span><b class="${c.saldo<0?'pos':''}">${brl(c.saldo)}</b></div>`).join('')+(cs.length>5?`<div class="mut" style="font-size:12px;margin-top:4px">… e mais ${cs.length-5}</div>`:'');}
+  else{const ps=readProducts(IMP.prod);if(!ps.length){el.innerHTML='';return;}
+    const dup=ps.filter(p=>DB.products.some(x=>(p.code&&x.code===p.code)||norm(x.name)===norm(p.name))).length;
+    el.innerHTML=`<div style="font-size:13px;margin:10px 0 6px"><b>${ps.length}</b> produtos${dup?` · <span class="neg">${dup} já cadastrados (serão pulados)</span>`:''}</div>`+
+      ps.slice(0,5).map(p=>`<div class="kv" style="padding:4px 0;border-bottom:1px solid var(--line)"><span>${esc(p.name)} <span class="mut">${esc(p.cat)}${p.stock!==''?' · '+p.stock+' un':''}${p.code?' · '+esc(p.code):''}</span></span><b>${brl(p.price)}</b></div>`).join('')+(ps.length>5?`<div class="mut" style="font-size:12px;margin-top:4px">… e mais ${ps.length-5}</div>`:'');}
+}
+S.importar=()=>{
+  const box=(kind,title,help,ph)=>`<div class="card" style="padding:14px 16px"><div style="font-weight:600">${title}</div><div class="mut" style="font-size:12.5px;margin:4px 0 10px">${help}</div>
+   <textarea id="ta_${kind}" rows="6" placeholder="${ph}" oninput="IMP.${kind}=this.value;impPreview('${kind}')" style="width:100%;border:1.5px solid var(--line);border-radius:8px;padding:10px;font:13px/1.4 monospace;resize:vertical;outline:none">${esc(IMP[kind])}</textarea>
+   <label class="lnk" style="display:inline-block;cursor:pointer;padding:8px 0">Escolher arquivo .csv<input type="file" accept=".csv,.txt,text/csv,text/plain" style="display:none" onchange="A.impFile('${kind}',this.files[0])"></label>
+   <div id="imp_${kind}"></div><button class="btn" style="margin-top:10px" onclick="A.impRun('${kind}')">Importar ${kind==='cli'?'clientes':'produtos'}</button></div>`;
+  setTimeout(()=>{impPreview('cli');impPreview('prod');},0);
+  return `${hdr('Importar dados')}<div class="body">
+  <div style="padding:14px 16px 0;font-size:13.5px">Copie as colunas da planilha (Excel ou Google Planilhas) e cole aqui, ou escolha um arquivo .csv. A primeira linha pode ter os nomes das colunas.</div>
+  ${box('cli','Clientes e saldo do fiado','Colunas: <b>nome, telefone, dia de vencimento, saldo</b>. Nomes repetidos entram uma vez só — diferencie homônimos (ex.: "Ana (vizinha)"). O saldo vira um lançamento "Saldo anterior" na conta da cliente, com vencimento no próximo dia de pagamento dela. Saldo negativo vira crédito.','nome\ttelefone\tdia\tsaldo\nMaria da Silva\t21999998888\t10\t1.124,22')}
+  ${box('prod','Produtos','Colunas: <b>nome, preço, código de barras, estoque, categoria</b>. Preço vazio = informar na hora da venda.','nome\tpreço\tcódigo\testoque\tcategoria\nBlusa básica\t39,90\t7891000000011\t20\tModa')}
+  <div style="height:30px"></div></div>`;
+};
+let deferredInstall=null;
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredInstall=e;if(!screens.length&&ui.tab==='inicio')render();});
+const BKEY='estoque_ultimo_backup';
+const backupDays=()=>{const t=+localStorage.getItem(BKEY)||0;return t?Math.floor((Date.now()-t)/864e5):999;};
 
 /* ================= IMPRESSÃO ================= */
 /* Configuração por aparelho (fica só neste celular) */
@@ -938,7 +987,7 @@ const A={
   mvDetail(mid){const m=DB.moves.find(x=>x.id===mid);if(!m)return;
     if(m.type==='venda'){const s=m.saleId&&DB.sales.find(x=>x.id===m.saleId);
       if(s)return A.saleDetail(s.id);
-      confirmBox('Venda lançada',`${fDate(m.date)}<br>Valor: <b>${brl(m.amount)}</b><br><span class="mut">Lançamento antigo, sem itens detalhados.</span>`,'Excluir lançamento',()=>{DB.moves=DB.moves.filter(x=>x.id!==mid);save();render();toast('Lançamento excluído');},true);}
+      confirmBox('Venda lançada',`${fDate(m.date)}<br>Valor: <b>${brl(m.amount)}</b><br><span class="mut">${m.obs?esc(m.obs):'Lançamento antigo, sem itens detalhados.'}</span>`,'Excluir lançamento',()=>{DB.moves=DB.moves.filter(x=>x.id!==mid);save();render();toast('Lançamento excluído');},true);}
     else push('recibo',{id:mid});return;
     confirmBox('Pagamento recebido',`${fDate(m.date)} · ${fHM(m.date)}<br>${METH[m.method]||''}: <b>${brl(m.amount)}</b><br><br>Quer estornar (desfazer) esse pagamento?`,'Estornar',()=>{DB.moves=DB.moves.filter(x=>x.id!==mid);save();render();toast('Pagamento estornado');},true);},
   baixaSet(v){screens[screens.length-1].p.val=v;render();},
@@ -979,12 +1028,25 @@ const A={
   ps(k,v){PS[k]=v;psSave();if(k==='station'){if(v){keepAwake();pqLoad();}else{PQ=[];pqUI();}}if(k==='method'){pqUI();pqRun();}render.keep=true;render();},
   async bleConnect(){try{await bleConnect();toast('Impressora conectada');pqRun();}catch(e){if(e&&e.name!=='NotFoundError')toast('Não conectou: '+(e.message||e));}render.keep=true;render();},
   printTest(){sendPrint(cupomTeste());},
+  install(){if(!deferredInstall)return;deferredInstall.prompt();deferredInstall.userChoice.finally(()=>{deferredInstall=null;render();});},
+  impFile(kind,f){if(!f)return;const r=new FileReader();r.onload=()=>{let t=String(r.result);if(t.includes('\uFFFD')){const r2=new FileReader();r2.onload=()=>{IMP[kind]=String(r2.result);$('#ta_'+kind).value=IMP[kind];impPreview(kind);};r2.readAsText(f,'windows-1252');return;}IMP[kind]=t;$('#ta_'+kind).value=t;impPreview(kind);};r.readAsText(f,'utf-8');},
+  impRun(kind){
+    if(kind==='cli'){const cs=readClients(IMP.cli).filter(c=>!DB.clients.some(x=>norm(x.name)===norm(c.name)));if(!cs.length){toast('Nada novo para importar');return;}
+      const tot=cs.reduce((s,c)=>s+Math.max(0,c.saldo),0);
+      confirmBox('Importar clientes',`Cadastrar <b>${cs.length}</b> clientes com saldo total de <b>${brl(tot)}</b>?`,'Importar',()=>{
+        const now=Date.now();cs.forEach((c,i)=>{const id=uid()+i;DB.clients.push({id,name:c.name,phone:c.phone,due:c.due,email:''});
+          if(c.saldo>0)DB.moves.push({id:uid()+'s'+i,clientId:id,type:'venda',amount:c.saldo,date:now,method:'',saleId:null,parcels:[{n:1,amount:c.saldo,due:dueDates(c.due,1)[0]}],obs:'Saldo anterior (sistema antigo)'});
+          if(c.saldo<0)DB.moves.push({id:uid()+'c'+i,clientId:id,type:'pagamento',amount:-c.saldo,date:now,method:'dinheiro',saleId:null,parcels:null,obs:'Crédito anterior (sistema antigo)'});});
+        save();IMP.cli='';render();toast(cs.length+' clientes importados');});}
+    else{const ps=readProducts(IMP.prod).filter(p=>!DB.products.some(x=>(p.code&&x.code===p.code)||norm(x.name)===norm(p.name)));if(!ps.length){toast('Nada novo para importar');return;}
+      confirmBox('Importar produtos',`Cadastrar <b>${ps.length}</b> produtos?`,'Importar',()=>{ps.forEach((p,i)=>DB.products.push({id:uid()+i,...p}));save();IMP.prod='';render();toast(ps.length+' produtos importados');});}
+  },
   delProd(id){closeModal();confirmBox('Excluir produto',`Excluir "${esc(prod(id).name)}"?`,'Excluir',()=>{DB.products=DB.products.filter(p=>p.id!==id);save();render();},true);},
   backup(){sheet(`<div style="padding:4px 16px 10px;font-weight:600">Backup dos dados</div>
     <button class="row" onclick="A.back();A.exportData()"><span style="color:var(--pri)">${ic('save')}</span><div class="grow">Exportar backup (.json)</div></button>
     <label class="row" style="cursor:pointer"><span style="color:var(--pri)">${ic('box')}</span><div class="grow">Importar backup</div><input type="file" accept=".json,application/json" style="display:none" onchange="A.importData(this.files[0])"></label>
     ${CLOUD?'':`<button class="row" onclick="A.back();A.resetData()"><span style="color:var(--neg)">${ic('trash')}</span><div class="grow neg">Apagar tudo e começar do zero</div></button>`}`);},
-  exportData(){const b=new Blob([JSON.stringify(DB,null,1)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`estoque-valeria-${isoDay(Date.now())}.json`;document.body.appendChild(a);a.click();a.remove();},
+  exportData(){try{localStorage.setItem(BKEY,Date.now())}catch(e){}setTimeout(()=>{render.keep=true;render();},300);const b=new Blob([JSON.stringify(DB,null,1)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`estoque-valeria-${isoDay(Date.now())}.json`;document.body.appendChild(a);a.click();a.remove();},
   importData(f){if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.products||!d.clients)throw 0;DB=d;DB.sales=DB.sales||[];DB.moves=DB.moves||[];save();closeModal();render();toast('Backup importado');}catch(e){toast('Arquivo inválido');}};r.readAsText(f);},
   async login(){const e=$('#le').value.trim(),pw=$('#lp').value;if(!sb){$('#lerr').textContent='Sem internet. Conecte e recarregue a página.';return;}if(!e||!pw){$('#lerr').textContent='Informe e-mail e senha';return;}
     $('#lb').disabled=true;$('#lb').textContent='Entrando…';
