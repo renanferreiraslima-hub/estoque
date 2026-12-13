@@ -99,3 +99,6 @@ revoke all on public.impressoes from anon;
 do $$ begin
   alter publication supabase_realtime add table public.impressoes;
 exception when duplicate_object then null; end $$;
+
+-- Observação nos lançamentos do fiado (ex.: saldo trazido do sistema antigo)
+alter table public.fiado_lancamentos add column if not exists obs text not null default '';
