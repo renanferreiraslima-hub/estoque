@@ -273,7 +273,7 @@ const T={
  rot:{t:'rotinas',to:x=>({id:x.id,contas:x.accs||{},cobrancas_em:x.cobrAt?new Date(x.cobrAt).toISOString():null,concluida_em:x.doneAt?new Date(x.doneAt).toISOString():null,por:x.by||null}),
    from:r=>({id:r.id,accs:r.contas||{},cobrAt:r.cobrancas_em?+new Date(r.cobrancas_em):0,doneAt:r.concluida_em?+new Date(r.concluida_em):0,by:r.por||''})}
 };
-const APP_VER=17;
+const APP_VER=18;
 const ORDER=['clients','products','pix','accs','sales','moves','cobr','rot'];
 const norm1=(k,o)=>JSON.stringify(T[k].to(o));
 let SYNC={snap:{},out:[]};
@@ -913,14 +913,29 @@ function imgVenda(id){const s=DB.sales.find(x=>x.id===id),c=cli(s.clientId),fp=s
       if(so){imgSec(D,'Somando na sua conta');imgRows(D,[{t:dp?'Outras compras':'Compras anteriores',w:500,l:['O que ainda falta pagar delas'],v:brl(ou)},{t:'Esta compra',w:500,l:ta<am?['O que ainda falta pagar dela']:[],v:'+ '+brl(ta)}]);}
       if(t>0)imgTotal(D,'Total da sua conta',so?(dp?'Outras compras + esta':'Compras anteriores + esta'):'Tudo o que falta pagar',brl(t));}
     imgFim(D,'Obrigada pela preferência!');});}
+/* próximo vencimento depois de um pagamento: a data que vem; se só sobrou parcela vencida, a mais antiga */
+function proxVenc(m){const d0=isoDay(m.date),ds=parcelsOf(m.clientId,m.date).filter(p=>p.rest>0).map(p=>p.due).sort();if(!ds.length)return null;
+  const fut=ds.find(d=>d>=d0);return {due:fut||ds[0],vencida:!fut,atraso:!!fut&&ds[0]<d0};}
+const dueExt=s=>{const d=fromISO(s);return `${d.getDate()===1?'1º':d.getDate()} de ${moName(s.slice(0,7))}`;};
+const wdExt=s=>{const w=fromISO(s).getDay();return WDL[w]+(w%6?'-feira':'');};
+function imgRecibo(mid){const m=DB.moves.find(x=>x.id===mid),c=cli(m.clientId),s1=saldoAt(c.id,m.date),V=s1>0&&proxVenc(m);
+  return imgDoc(D=>{imgTopo(D,'Comprovante de pagamento',c.name,`Pagamento em ${fDT(m.date).replace(' - ',' às ')}`);
+    imgHero(D,'Recebemos seu pagamento',brl(m.amount),METH[m.method]||'Pagamento',null,['#2E9E5B','#57BF82']);
+    if(s1>0)imgTotal(D,'Ainda falta pagar','Total da sua conta agora',brl(s1));else if(s1<0)imgTotal(D,'Crédito a seu favor','Para usar na próxima compra',brl(-s1));else imgTotal(D,'Conta quitada!','Nenhum valor em aberto',brl(0));
+    if(V){const y=D.y,h=V.atraso?346:290,cx=IW/2,cor=V.vencida?'#C43333':'#D93D7C';D.box(IP,y,IW-IP*2,h,36,'#fff',V.vencida?'#E9A3A3':'#EC5C97');
+      D.t(V.vencida?'Parcela vencida em':'Seu próximo vencimento',cx,y+74,{s:42,w:500,c:'#6a1c40',a:'center'});
+      const t=dueExt(V.due);D.t(t,cx,y+180,{s:D.fit(t,IW-IP*2-80,{s:100,w:700}),w:700,c:cor,a:'center'});
+      D.t(wdExt(V.due),cx,y+242,{s:40,c:'#94607a',a:'center'});
+      if(V.atraso)D.t('Você ainda tem parcela vencida em aberto',cx,y+304,{s:34,w:500,c:'#C43333',a:'center'});D.y=y+h+28;}
+    imgFim(D,s1>0?'Obrigada pelo pagamento!':'Obrigada pela confiança!');});}
 /* tela de envio: mostra a imagem pronta e manda pelo WhatsApp */
 let ENV=null;
-S.envio=p=>{const ct=p.k==='conta',c=ct?cli(p.id):cli((DB.sales.find(x=>x.id===p.id)||{}).clientId);if(ct?!c:!DB.sales.some(x=>x.id===p.id))return hdr('Enviar');
-  const url=(ct?imgConta(p.id):imgVenda(p.id)).toDataURL('image/png'),nm=`${ct?'conta':'compra'}${c?'-'+norm(c.name).replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''):''}.png`;
+S.envio=p=>{const ct=p.k==='conta',rc=p.k==='recibo',o=ct?cli(p.id):rc?DB.moves.find(x=>x.id===p.id):DB.sales.find(x=>x.id===p.id);if(!o)return hdr('Enviar');const c=ct?o:cli(o.clientId);
+  const url=(ct?imgConta:rc?imgRecibo:imgVenda)(p.id).toDataURL('image/png'),nm=`${ct?'conta':rc?'pagamento':'compra'}${c?'-'+norm(c.name).replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''):''}.png`;
   ENV={url,nm,file:new File([unb64(url.split(',')[1])],nm,{type:'image/png'})};
   return `${hdr(ct?'Enviar conta':'Enviar comprovante')}<div class="body" style="padding:14px 16px;background:#f7e8ef"><img src="${url}" alt="Prévia da imagem" style="width:100%;display:block;border-radius:14px;box-shadow:0 3px 14px rgba(120,40,80,.18)"></div>
   <div style="padding:12px 16px 2px;background:#fff"><button class="btn" onclick="A.envImg()">${ic('wa',20)} Enviar no WhatsApp</button>
-  <div style="display:flex;justify-content:space-between"><button class="lnk" style="text-transform:none;font-size:13.5px" onclick="A.envSave()">Salvar imagem</button><button class="lnk" style="text-transform:none;font-size:13.5px" onclick="A.${ct?'extrato':'zap'}('${p.id}')">Enviar só o texto</button></div></div>`;};
+  <div style="display:flex;justify-content:space-between"><button class="lnk" style="text-transform:none;font-size:13.5px" onclick="A.envSave()">Salvar imagem</button><button class="lnk" style="text-transform:none;font-size:13.5px" onclick="A.${ct?'extrato':rc?'reciboMsg':'zap'}('${p.id}')">Enviar só o texto</button></div></div>`;};
 S.relatorio=()=>{
   const now=Date.now(),t0=dayStart(now);
   const first=DB.sales.reduce((m,s)=>Math.min(m,s.date),now),per=ui.rep==='per';
@@ -1562,9 +1577,10 @@ const A={
   estornar(mid){confirmBox('Estornar pagamento','O valor volta para a conta da cliente. Desfazer esse pagamento?','Estornar',()=>{DB.moves=DB.moves.filter(x=>x.id!==mid);save();pop();toast('Pagamento estornado');},true);},
   reciboTxt(mid){const m=DB.moves.find(x=>x.id===mid),c=cli(m.clientId),r=reciboData(m);
     let t=`*Estoque da Valéria*\n*Comprovante de recebimento*\n${fDT(m.date)}\n\nCliente: ${c.name}\nValor recebido: *${brl(m.amount)}*\nForma: ${METH[m.method]||''}\n\n${r.rest>0?`Saldo restante: *${brl(r.rest)}*`:r.rest<0?`Crédito a favor: *${brl(-r.rest)}*`:'*Conta quitada!* 🎉'}`;
-    if(r.next.length)t+=`\n\n*Próximas parcelas:*\n`+r.next.map(p=>`${fShort(p.due)} • ${brl(p.rest)}${p.rest<p.amount?' (restante)':''}${p.st==='atrasada'?' ⚠️ atrasada':''}`).join('\n');
+    const V=r.rest>0&&proxVenc(m);if(V)t+=`\n\n📅 ${V.vencida?'Parcela vencida em':'Seu próximo vencimento'}: *${dueExt(V.due)}* (${wdExt(V.due)})${V.atraso?'\nVocê ainda tem parcela vencida em aberto.':''}`;
     return t+`\n\nObrigada! 💕`;},
-  reciboZap(mid){const c=cli(DB.moves.find(x=>x.id===mid).clientId);openLink(`https://wa.me/${c.phone?'55'+onlyDigits(c.phone):''}?text=${encodeURIComponent(A.reciboTxt(mid))}`);},
+  reciboZap(mid){push('envio',{k:'recibo',id:mid});},
+  reciboMsg(mid){const c=cli(DB.moves.find(x=>x.id===mid).clientId);openLink(`https://wa.me/${c.phone?'55'+onlyDigits(c.phone):''}?text=${encodeURIComponent(A.reciboTxt(mid))}`);},
   reciboPrint(mid){sendPrint(cupomRecibo(DB.moves.find(x=>x.id===mid)));},
   saleDetail(id){const s=DB.sales.find(x=>x.id===id),c=cli(s.clientId);
     pushModal({html:()=>`<div class="ov"><div class="dlg"><h3>Venda ${s.cancel?'<span class="neg" style="font-size:13px">(cancelada)</span>':''}</h3><div class="mut" style="font-size:13px;margin-bottom:10px">${fDT(s.date)}${c?' · '+esc(c.name):''}</div>
