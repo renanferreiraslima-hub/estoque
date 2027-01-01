@@ -258,8 +258,8 @@ DB.pix=DB.pix||[];DB.cobr=DB.cobr||[];DB.accs=DB.accs||[];DB.rot=DB.rot||[];
 const T={
  products:{t:'produtos',to:p=>({id:p.id,nome:p.name,preco:p.price|0,categoria:p.cat||'Outros',estoque:p.stock===''||p.stock==null?null:p.stock|0,codigo:p.code||''}),
    from:r=>({id:r.id,name:r.nome,price:r.preco,cat:r.categoria,stock:r.estoque??'',code:r.codigo||''})},
- clients:{t:'clientes',to:c=>({id:c.id,nome:c.name,telefone:c.phone||'',dia_vencimento:parseInt(c.due)||null,vencimento_tipo:c.dueType==='util'?'util':'dia',email:c.email||'',conta_pix:c.pixAcc||null,nao_cobrar:!!c.noCharge}),
-   from:r=>({id:r.id,name:r.nome,phone:r.telefone||'',due:r.dia_vencimento||'',dueType:r.vencimento_tipo==='util'?'util':'dia',email:r.email||'',pixAcc:r.conta_pix||'',noCharge:!!r.nao_cobrar})},
+ clients:{t:'clientes',to:c=>({id:c.id,nome:c.name,telefone:c.phone||'',dia_vencimento:parseInt(c.due)||null,vencimento_tipo:c.dueType==='util'?'util':'dia',email:c.email||'',conta_pix:c.pixAcc||null,nao_cobrar:!!c.noCharge,verificado_em:c.ver?new Date(c.ver).toISOString():null}),
+   from:r=>({id:r.id,name:r.nome,phone:r.telefone||'',due:r.dia_vencimento||'',dueType:r.vencimento_tipo==='util'?'util':'dia',email:r.email||'',pixAcc:r.conta_pix||'',noCharge:!!r.nao_cobrar,ver:r.verificado_em?+new Date(r.verificado_em):0})},
  pix:{t:'contas_pix',to:x=>({id:x.id,nome:x.name,chave:x.key,tipo:x.type,cidade:x.city||'BELFORD ROXO'}),
    from:r=>({id:r.id,name:r.nome,key:r.chave,type:r.tipo,city:r.cidade})},
  cobr:{t:'cobrancas',to:x=>({id:x.id,cliente_id:x.clientId,etapa:x.stage,vencimento:x.due,enviado_em:new Date(x.date).toISOString(),conta_pix:x.pix||null,valor:x.amount|0}),
@@ -273,12 +273,14 @@ const T={
  rot:{t:'rotinas',to:x=>({id:x.id,contas:x.accs||{},cobrancas_em:x.cobrAt?new Date(x.cobrAt).toISOString():null,concluida_em:x.doneAt?new Date(x.doneAt).toISOString():null,por:x.by||null}),
    from:r=>({id:r.id,accs:r.contas||{},cobrAt:r.cobrancas_em?+new Date(r.cobrancas_em):0,doneAt:r.concluida_em?+new Date(r.concluida_em):0,by:r.por||''})}
 };
-const APP_VER=19;
+const APP_VER=20;
 const ORDER=['clients','products','pix','accs','sales','moves','cobr','rot'];
 const norm1=(k,o)=>JSON.stringify(T[k].to(o));
 let SYNC={snap:{},out:[]};
 try{SYNC=JSON.parse(localStorage.getItem(KEY+'_sync'))||SYNC}catch(e){}
 ORDER.forEach(k=>{SYNC.snap[k]=SYNC.snap[k]||{};});
+/* aparelho vindo da versão sem selo: completa o retrato local pra não reenviar todos os clientes (e apagar selos dados em outro aparelho) */
+Object.keys(SYNC.snap.clients).forEach(id=>{const j=SYNC.snap.clients[id];if(j&&!j.includes('"verificado_em"'))SYNC.snap.clients[id]=j.slice(0,-1)+',"verificado_em":null}';});
 let sb=null,session=null,flushing=false,rtOn=false,booting=CLOUD,dirtyView=false;
 function persist(){try{localStorage.setItem(KEY,JSON.stringify(DB));localStorage.setItem(KEY+'_sync',JSON.stringify(SYNC))}catch(e){}}
 /* compara com o que o servidor já tem e põe na fila só o que mudou */
@@ -393,6 +395,9 @@ function parcelsOf(clientId,upTo=Infinity){
   list.forEach(p=>{p.pre=Math.max(0,Math.min(pay,p.pg||0,p.amount));pay-=p.pre;});
   list.forEach(p=>{const u=p.pre+Math.max(0,Math.min(pay,p.amount-p.pre));pay-=u-p.pre;p.rest=p.amount-u;p.st=p.rest<=0?'paga':p.due<today?'atrasada':p.due===today?'hoje':'aberta';});
   return list;}
+/* selo de conta verificada */
+const isVer=c=>!!(c&&c.ver);
+const selo=(c,z=17)=>isVer(c)?`<svg role="img" aria-label="Conta verificada" width="${z}" height="${z}" viewBox="0 0 24 24" style="vertical-align:-${Math.round(z*.18)}px;flex:none"><g fill="#1D8CE0"><rect x="3.6" y="3.6" width="16.8" height="16.8" rx="4"/><rect x="3.6" y="3.6" width="16.8" height="16.8" rx="4" transform="rotate(30 12 12)"/><rect x="3.6" y="3.6" width="16.8" height="16.8" rx="4" transform="rotate(60 12 12)"/></g><path d="m7.6 12.4 3 3 5.8-6.2" fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`:'';
 const ST_LBL={atrasada:'Atrasada',hoje:'Vence hoje',aberta:'Em aberto',paga:'Paga'};
 const saldoAt=(id,t)=>DB.moves.filter(m=>m.clientId===id&&m.date<=t).reduce((s,m)=>s+(m.type==='venda'?m.amount:-m.amount),0);
 const saldo=id=>DB.moves.filter(m=>m.clientId===id).reduce((s,m)=>s+(m.type==='venda'?m.amount:-m.amount),0);
@@ -424,7 +429,7 @@ function ajStreak(){let n=0;const d=new Date();d.setHours(12,0,0,0);const ok=x=>
 function hashStr(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
 /* candidatas ao sorteio, na ordem de prioridade: só débito sem nenhum pagamento > atrasadas > outras nunca revisadas > revisadas há muito tempo */
 function ajCands(){const today=isoDay(Date.now()),r=ajRow(),seed=today,out=[];
-  DB.clients.forEach(c=>{if(r&&r.accs[c.id])return;const s=saldo(c.id);if(!s)return;
+  DB.clients.forEach(c=>{if(isVer(c)||(r&&r.accs[c.id]))return;const s=saldo(c.id);if(!s)return;
     const ms=DB.moves.filter(m=>m.clientId===c.id),pays=ms.filter(m=>m.type==='pagamento').length,last=ajLast(c.id),days=last?Math.floor((Date.now()-last)/864e5):null;
     if(days!==null&&days<AJ_REV)return;
     let g,why;
@@ -532,7 +537,7 @@ function confCands(q){const today=isoDay(Date.now()),soon=isoDay(Date.now()+3*86
 
 /* ================= ESTADO DE TELA ================= */
 const ui={tab:'vender',vtab:'prod',search:'',cat:'',grid:false,typed:'',cart:[],disc:null,fee:0,clientId:null,split:false,pays:[],
-  hideHome:true,hideFiado:false,ignoreZero:false,fSearch:null,fSort:'az',rep:'hoje',repFrom:'',repTo:'',caixaDay:isoDay(Date.now()),lastSale:null,pickCb:null,ajSkip:{}};
+  hideHome:true,hideFiado:false,ignoreZero:false,fSearch:null,fSort:'az',fVer:'',rep:'hoje',repFrom:'',repTo:'',caixaDay:isoDay(Date.now()),lastSale:null,pickCb:null,ajSkip:{}};
 let screens=[],modals=[];
 /* rascunho da venda: o carrinho fica guardado no aparelho e volta se a página recarregar */
 const DRAFT_KEY=KEY+'_rascunho',DRAFT_F=['cart','disc','fee','clientId','typed','vtab'];
@@ -758,7 +763,7 @@ S.clientes=()=>`<div class="hdr" style="background:#fff;box-shadow:0 1px 3px rgb
 function cliPickList(q){
   q=norm(q);const cs=DB.clients.filter(c=>!q||norm(c.name).includes(q)||onlyDigits(c.phone).includes(onlyDigits(q)||'#')).sort((a,b)=>a.name.localeCompare(b.name,'pt-BR'));
   if(!cs.length)return `<div class="empty">Nenhum cliente. Toque no + para cadastrar.</div>`;
-  return cs.map(c=>`<div class="row" style="padding:0"><button style="flex:1;border:0;background:none;text-align:left;padding:13px 16px" onclick="A.selClient('${c.id}')"><div class="t">${esc(c.name)}</div>${c.phone?`<div class="s" style="color:var(--tx)"><span style="color:var(--ok)">${ic('phone',13)}</span> ${fPhone(c.phone)}</div>`:''}</button><button class="ib" style="color:var(--ok)" onclick="A.push('cliente',{id:'${c.id}'})">${ic('info',26)}</button></div>`).join('');
+  return cs.map(c=>`<div class="row" style="padding:0"><button style="flex:1;border:0;background:none;text-align:left;padding:13px 16px" onclick="A.selClient('${c.id}')"><div class="t">${esc(c.name)} ${selo(c)}</div>${c.phone?`<div class="s" style="color:var(--tx)"><span style="color:var(--ok)">${ic('phone',13)}</span> ${fPhone(c.phone)}</div>`:''}</button><button class="ib" style="color:var(--ok)" onclick="A.push('cliente',{id:'${c.id}'})">${ic('info',26)}</button></div>`).join('');
 }
 S.sucesso=()=>{
   const s=DB.sales.find(x=>x.id===ui.lastSale);if(!s)return '';
@@ -783,18 +788,19 @@ S.fiado=()=>{
    :hdr('Contas de clientes (a prazo)',`<button class="ib" onclick="ui.fSearch='';render();$('#fq').focus()">${ic('search')}</button><button class="ib" onclick="A.fSort()">${ic('filter')}</button>`);
   const tot=DB.clients.reduce((s,c)=>s+Math.max(0,saldo(c.id)),0);
   return `${head}<label class="chk"><input type="checkbox" ${ui.ignoreZero?'checked':''} onchange="ui.ignoreZero=this.checked;$('#flist').innerHTML=fiadoList()">Ignorar clientes com saldo zerado</label>
+  <div class="chips" style="background:#fff;border-bottom:1px solid var(--line);padding:10px 12px;flex-shrink:0">${(nv=>[['','Todas'],['sim',`Verificadas (${nv})`],['nao',`A verificar (${DB.clients.length-nv})`]])(DB.clients.filter(isVer).length).map(([k,l])=>`<button class="${ui.fVer===k?'on':''}" onclick="ui.fVer='${k}';render()">${l}</button>`).join('')}</div>
   <div class="body" id="flist">${fiadoList()}</div>
   <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px 6px 16px;background:#fff;border-top:1px solid var(--line)"><span style="font-size:13px">A receber: <b>${ui.hideFiado?'R$ ••••':brl(tot)}</b></span><button class="ib" onclick="ui.hideFiado=!ui.hideFiado;render.keep=true;render()">${ic(ui.hideFiado?'eye':'eyeoff')}</button></div>
   <button class="fab" style="bottom:70px" onclick="A.cliForm()">${ic('userplus',26)}</button>`;
 };
 function fiadoList(){
   const q=norm(ui.fSearch);
-  let cs=DB.clients.map(c=>({c,s:saldo(c.id)})).filter(x=>(!q||norm(x.c.name).includes(q))&&(!ui.ignoreZero||x.s!==0));
+  let cs=DB.clients.map(c=>({c,s:saldo(c.id)})).filter(x=>(!q||norm(x.c.name).includes(q))&&(!ui.ignoreZero||x.s!==0)&&(!ui.fVer||isVer(x.c)===(ui.fVer==='sim')));
   if(ui.fSort==='az')cs.sort((a,b)=>a.c.name.localeCompare(b.c.name,'pt-BR'));
   if(ui.fSort==='maior')cs.sort((a,b)=>b.s-a.s);
   if(ui.fSort==='venc')cs.sort((a,b)=>(a.c.due||99)-(b.c.due||99));
   if(!cs.length)return `<div class="empty">Nenhum cliente</div>`;
-  return cs.map(({c,s})=>`<button class="row" onclick="A.push('cliente',{id:'${c.id}'})"><div class="grow"><div class="t">${esc(c.name)} ${s>0&&parcelsOf(c.id).some(p=>p.st==='atrasada')?'<span class="st atrasada">Atrasado</span>':''}</div>${ui.fSort==='venc'&&(c.due||c.dueType==='util')?`<div class="s">Vence: ${dueLabel(c)}</div>`:''}</div><span class="money ${s<0?'neg':'pos'}">${ui.hideFiado?'R$ ••••':brl(s)}</span></button>`).join('')+'<div style="height:90px"></div>';
+  return cs.map(({c,s})=>`<button class="row" onclick="A.push('cliente',{id:'${c.id}'})"><div class="grow"><div class="t">${esc(c.name)} ${selo(c)} ${s>0&&parcelsOf(c.id).some(p=>p.st==='atrasada')?'<span class="st atrasada">Atrasado</span>':''}</div>${ui.fSort==='venc'&&(c.due||c.dueType==='util')?`<div class="s">Vence: ${dueLabel(c)}</div>`:''}</div><span class="money ${s<0?'neg':'pos'}">${ui.hideFiado?'R$ ••••':brl(s)}</span></button>`).join('')+'<div style="height:90px"></div>';
 }
 S.cliente=p=>{
   const c=cli(p.id);if(!c)return '';
@@ -807,9 +813,10 @@ S.cliente=p=>{
    <div class="ln"><span class="mut">Contato</span><span>${c.phone?fPhone(c.phone):'Não cadastrado'}</span></div>
    <div class="ln" style="justify-content:flex-end;padding-top:0"><span>${c.email?esc(c.email):'E-mail não cadastrado'}</span></div>
    <div class="ln"><span class="mut">Saldo total</span><b>${brl(s)}</b></div>
-   <h2>${esc(c.name)}</h2></div>
+   <h2>${esc(c.name)} ${selo(c,22)}</h2></div>
+   <button class="row" style="padding:11px 16px;${isVer(c)?'background:#EEF7FE':''}" onclick="A.verTog('${c.id}')"><div class="grow"><div class="t"><b>${isVer(c)?'Conta verificada':'Conta ainda não verificada'}</b></div><div class="s">${isVer(c)?`Conferida em ${fShort(isoDay(c.ver))}. O saldo vai nos comprovantes.`:'O saldo não vai nos comprovantes do cliente.'}</div></div><span style="color:${isVer(c)?'var(--mut)':'#1572BA'};font-weight:700;font-size:13px;flex:none">${isVer(c)?'Tirar selo':'Dar selo'}</span></button>
    <div class="chips" style="background:#fff;border-bottom:1px solid var(--line);flex-wrap:wrap"><button onclick="A.ajManual('${c.id}')">${ic('plus',14,2.4)} Lançamento manual</button><button onclick="A.ajSaldo('${c.id}')">${ic('pencil',14,2.2)} Corrigir saldo</button>${s>0?`<button onclick="A.reparc('${c.id}')">${ic('cal',14,2.2)} Parcelar saldo</button>`:''}</div>
-   ${p.aj?(()=>{const k=ajRow()&&ajRow().accs[c.id];return `<div class="rot ok" style="font-size:13px;line-height:1.45">🎯 <b>Ajuste de conta</b>: compare com o PagVendas. Lance o que faltou (com a data certa), corrija o saldo ou parcele a dívida antiga. Quando a conta estiver certa, toque em <b>Conta ajustada</b>.${k?`<div style="margin-top:6px;color:var(--ok)">✓ Ajustada por ${esc(k.by)} às ${fHM(k.at)}</div>`:''}</div>`;})():''}
+   ${p.aj?(()=>{const k=ajRow()&&ajRow().accs[c.id];return `<div class="rot ok" style="font-size:13px;line-height:1.45">🎯 <b>Ajuste de conta</b>: compare com o PagVendas. Lance o que faltou (com a data certa), corrija o saldo ou parcele a dívida antiga. Quando a conta estiver certa, toque em <b>Conta ajustada</b>: o cliente ganha o selo de verificado.${k?`<div style="margin-top:6px;color:var(--ok)">✓ Ajustada por ${esc(k.by)} às ${fHM(k.at)}</div>`:''}</div>`;})():''}
    ${p.from||p.to?`<div class="sec" style="display:flex;justify-content:space-between;align-items:center">Período filtrado<button class="lnk" style="padding:0" onclick="A.periodClear()">limpar</button></div>`:''}
    ${(()=>{const op=parcelsOf(c.id).filter(p=>p.rest>0);if(!op.length)return '';
      return `<div class="sec">Parcelas em aberto</div>`+op.map(p=>`<button class="row" onclick="A.dueOne('${p.moveId}',${p.n})" title="Mudar vencimento"><div class="grow"><div class="t"><b>${parcTit(p)}</b></div><div class="s">${parcOrig(p)}</div><div style="margin-top:6px;color:var(--pri);font-weight:600;font-size:13.5px;display:flex;align-items:center;gap:6px">${ic('cal',15,2)} Vence ${fShort(p.due)} ${ic('pencil',13)}</div></div><div class="right"><div class="money">${brl(p.rest)}</div><span class="st ${p.st}">${ST_LBL[p.st]}</span></div></button>`).join('')+`<div class="sec">Movimentações</div>`;})()}
@@ -908,7 +915,7 @@ function imgVenda(id){const s=DB.sales.find(x=>x.id===id),c=cli(s.clientId),fp=s
     if(pg.length&&s.pays.length>1){imgSec(D,'Pago na hora');imgRows(D,pg.map(p=>({t:METH[p.method],w:500,v:brl(p.amount)})));}
     fp.forEach(f=>{const ps=f.parcels&&f.parcels.length?f.parcels:null;imgSec(D,ps&&ps.length>1?`Suas ${ps.length} parcelas`:'Para pagar depois');
       imgRows(D,ps?ps.map(p=>({t:ps.length>1?`Parcela ${p.n} de ${ps.length}`:'Parcela única',l:[`Vence ${dueFull(p.due)}`],v:brl(p.amount)})):[{t:'A prazo',v:brl(f.amount)}]);});
-    if(c&&fp.length){const t=saldo(c.id),mv=DB.moves.filter(m=>m.saleId===s.id&&m.type==='venda').map(m=>m.id),am=fp.reduce((x,f)=>x+f.amount,0),
+    if(isVer(c)&&fp.length){const t=saldo(c.id),mv=DB.moves.filter(m=>m.saleId===s.id&&m.type==='venda').map(m=>m.id),am=fp.reduce((x,f)=>x+f.amount,0),
         ta=parcelsOf(c.id).filter(p=>mv.includes(p.moveId)).reduce((x,p)=>x+p.rest,0),ou=t-ta,dp=DB.moves.some(m=>m.clientId===c.id&&m.type==='venda'&&m.date>s.date&&!mv.includes(m.id)),so=ta>0&&ou>0;
       if(so){imgSec(D,'Somando na sua conta');imgRows(D,[{t:dp?'Outras compras':'Compras anteriores',w:500,l:['O que ainda falta pagar delas'],v:brl(ou)},{t:'Esta compra',w:500,l:ta<am?['O que ainda falta pagar dela']:[],v:'+ '+brl(ta)}]);}
       if(t>0)imgTotal(D,'Total da sua conta',so?(dp?'Outras compras + esta':'Compras anteriores + esta'):'Tudo o que falta pagar',brl(t));}
@@ -917,21 +924,22 @@ function imgVenda(id){const s=DB.sales.find(x=>x.id===id),c=cli(s.clientId),fp=s
 function vencRec(m){const d0=isoDay(m.date),ds=parcelsOf(m.clientId,m.date).filter(p=>p.rest>0).map(p=>p.due).sort();return ds.length&&ds[0]<d0?{due:ds[0],so:!ds.some(d=>d>=d0)}:null;}
 const dueExt=s=>{const d=fromISO(s);return `${d.getDate()===1?'1º':d.getDate()} de ${moName(s.slice(0,7))}`;};
 const wdExt=s=>{const w=fromISO(s).getDay();return WDL[w]+(w%6?'-feira':'');};
-function imgRecibo(mid){const m=DB.moves.find(x=>x.id===mid),c=cli(m.clientId),s1=saldoAt(c.id,m.date),V=s1>0&&vencRec(m);
+function imgRecibo(mid){const m=DB.moves.find(x=>x.id===mid),c=cli(m.clientId),ok=isVer(c),s1=saldoAt(c.id,m.date),V=ok&&s1>0&&vencRec(m);
   return imgDoc(D=>{imgTopo(D,'Comprovante de pagamento',c.name,`Pagamento em ${fDT(m.date).replace(' - ',' às ')}`);
     imgHero(D,'Recebemos seu pagamento',brl(m.amount),METH[m.method]||'Pagamento',null,['#2E9E5B','#57BF82']);
-    if(s1>0)imgTotal(D,'Ainda falta pagar','Total da sua conta agora',brl(s1));else if(s1<0)imgTotal(D,'Crédito a seu favor','Para usar na próxima compra',brl(-s1));else imgTotal(D,'Conta quitada!','Nenhum valor em aberto',brl(0));
+    /* sem selo, o saldo ainda não é confiável: o comprovante mostra só o pagamento */
+    if(!ok);else if(s1>0)imgTotal(D,'Ainda falta pagar','Total da sua conta agora',brl(s1));else if(s1<0)imgTotal(D,'Crédito a seu favor','Para usar na próxima compra',brl(-s1));else imgTotal(D,'Conta quitada!','Nenhum valor em aberto',brl(0));
     if(V){const y=D.y,h=V.so?290:100,cx=IW/2;D.box(IP,y,IW-IP*2,h,V.so?36:30,'#fff','#E9A3A3');
       if(V.so){D.t('Parcela vencida em',cx,y+74,{s:42,w:500,c:'#6a1c40',a:'center'});
         const t=dueExt(V.due);D.t(t,cx,y+180,{s:D.fit(t,IW-IP*2-80,{s:100,w:700}),w:700,c:'#C43333',a:'center'});D.t(wdExt(V.due),cx,y+242,{s:40,c:'#94607a',a:'center'});}
       else D.t('Você ainda tem parcela vencida em aberto',cx,y+62,{s:36,w:500,c:'#C43333',a:'center'});D.y=y+h+28;}
-    imgFim(D,s1>0?'Obrigada pelo pagamento!':'Obrigada pela confiança!');});}
+    imgFim(D,!ok||s1>0?'Obrigada pelo pagamento!':'Obrigada pela confiança!');});}
 /* tela de envio: mostra a imagem pronta e manda pelo WhatsApp */
 let ENV=null;
 S.envio=p=>{const ct=p.k==='conta',rc=p.k==='recibo',o=ct?cli(p.id):rc?DB.moves.find(x=>x.id===p.id):DB.sales.find(x=>x.id===p.id);if(!o)return hdr('Enviar');const c=ct?o:cli(o.clientId);
   const url=(ct?imgConta:rc?imgRecibo:imgVenda)(p.id).toDataURL('image/png'),nm=`${ct?'conta':rc?'pagamento':'compra'}${c?'-'+norm(c.name).replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''):''}.png`;
   ENV={url,nm,file:new File([unb64(url.split(',')[1])],nm,{type:'image/png'})};
-  return `${hdr(ct?'Enviar conta':'Enviar comprovante')}<div class="body" style="padding:14px 16px;background:#f7e8ef"><img src="${url}" alt="Prévia da imagem" style="width:100%;display:block;border-radius:14px;box-shadow:0 3px 14px rgba(120,40,80,.18)"></div>
+  return `${hdr(ct?'Enviar conta':'Enviar comprovante')}<div class="body" style="padding:14px 16px;background:#f7e8ef">${c&&!isVer(c)&&(ct||rc||o.pays.some(x=>x.method==='fiado'))?`<div style="background:#fff;border-radius:12px;padding:12px 14px;margin-bottom:12px;font-size:13px;line-height:1.4"><b>Conta sem selo de verificado.</b> ${ct?'Os valores podem estar errados. Confira antes de enviar.':'O saldo da conta não vai neste comprovante.'}</div>`:''}<img src="${url}" alt="Prévia da imagem" style="width:100%;display:block;border-radius:14px;box-shadow:0 3px 14px rgba(120,40,80,.18)"></div>
   <div style="padding:12px 16px 2px;background:#fff"><button class="btn" onclick="A.envImg()">${ic('wa',20)} Enviar no WhatsApp</button>
   <div style="display:flex;justify-content:space-between"><button class="lnk" style="text-transform:none;font-size:13.5px" onclick="A.envSave()">Salvar imagem</button><button class="lnk" style="text-transform:none;font-size:13.5px" onclick="A.${ct?'extrato':rc?'reciboMsg':'zap'}('${p.id}')">Enviar só o texto</button></div></div>`;};
 S.relatorio=()=>{
@@ -1087,7 +1095,7 @@ function cupomVenda(s){
   const fp=s.pays.find(p=>p.method==='fiado'&&p.parcels&&p.parcels.length);
   if(fp){e.hr().bold(1).line(fp.parcels.length>1?`A prazo em ${fp.parcels.length}x`:'Vencimento a prazo').bold(0);
     fp.parcels.forEach(p=>e.lr(`${fp.parcels.length>1?p.n+'/'+fp.parcels.length+' ':''}${fShort(p.due)}`,n2(p.amount)));
-    if(c)e.lr('Total da conta',n2(saldo(c.id)));}
+    if(isVer(c))e.lr('Total da conta',n2(saldo(c.id)));}
   e.hr().center().line('Obrigada pela preferencia!').line('Volte sempre').end();
   return {tipo:'cupom',titulo:`Venda ${brl(s.total)}`,formato:'escpos',bytes:e.bytes()};
 }
@@ -1096,9 +1104,9 @@ function cupomRecibo(m){
   e.center().bold(1).big(1).line('Estoque da Valeria').big(0).line('Comprovante de recebimento').bold(0).line(fDT(m.date)).left().hr();
   e.line('Cliente: '+c.name).lr('Forma',METH[m.method]||'');
   e.bold(1).big(1).center().line('R$ '+n2(m.amount)).big(0).bold(0).left().hr();
-  e.lr(r.rest>0?'Saldo restante':r.rest<0?'Credito a favor':'Situacao',r.rest===0?'QUITADO':n2(Math.abs(r.rest)));
-  if(r.next.length){e.hr().bold(1).line('Proximas parcelas').bold(0);r.next.slice(0,12).forEach(p=>e.lr(fShort(p.due)+(p.st==='atrasada'?' (atrasada)':''),n2(p.rest)));}
-  e.hr().center().line('Obrigada!').end();
+  if(isVer(c)){e.lr(r.rest>0?'Saldo restante':r.rest<0?'Credito a favor':'Situacao',r.rest===0?'QUITADO':n2(Math.abs(r.rest)));
+  if(r.next.length){e.hr().bold(1).line('Proximas parcelas').bold(0);r.next.slice(0,12).forEach(p=>e.lr(fShort(p.due)+(p.st==='atrasada'?' (atrasada)':''),n2(p.rest)));}e.hr();}
+  e.center().line('Obrigada!').end();
   return {tipo:'recibo',titulo:`Recebimento ${brl(m.amount)} - ${c.name}`,formato:'escpos',bytes:e.bytes()};
 }
 function etiquetaProduto(p,qtd){
@@ -1268,13 +1276,13 @@ S.ajustes=()=>{const st=ajState(),sk=ajStreak(),picks=ajPicks(),r=st.r,today=iso
   ${picks.length?picks.map(x=>`<div class="row" style="padding:0"><button style="flex:1;border:0;background:none;text-align:left;padding:13px 0 13px 16px;display:flex;gap:12px;align-items:center" onclick="A.ajOpen('${x.c.id}')"><span class="av">${esc(initials(x.c.name))}</span><div class="grow" style="min-width:0"><div class="t">${esc(x.c.name)}</div><div class="s">${x.why} · ${x.n} lançamento${x.n!==1?'s':''}</div></div><span class="money ${x.s<0?'neg':''}">${brl(x.s)}</span></button><button class="lnk" style="padding:10px 14px;text-transform:none;color:var(--mut)" onclick="A.ajSkip('${x.c.id}')">Pular</button></div>`).join('')
     :`<div class="empty" style="padding:24px">Nenhuma conta pendente pra sortear 🌸<br><span style="font-size:12.5px">Use a busca pra revisar qualquer cliente.</span></div>`}
   ${done.length?`<div class="sec">Ajustadas hoje (${done.length})</div>`+done.map(([cid,k])=>{const c=cli(cid);return `<button class="row" onclick="A.ajOpen('${cid}')"><span class="ck on">${ic('check',16,3)}</span><div class="grow"><div class="t">${esc(c?c.name:'?')}</div><div class="s">${fHM(k.at)} · ${esc(k.by||'')}${k.n?` · ${k.n} lançamento${k.n>1?'s':''}`:' · já estava certa'}</div></div><div class="right"><div class="money">${brl(k.s1||0)}</div>${k.s0!==k.s1?`<div class="s mut" style="font-size:11.5px">antes ${brl(k.s0||0)}</div>`:''}</div></button>`;}).join(''):''}
-  <div class="mut" style="font-size:12px;padding:14px 16px;line-height:1.5">Abra a conta, compare com o extrato do PagVendas e corrija: <b>Lançamento manual</b> (venda, pagamento ou ajuste com a data que quiser), <b>Corrigir saldo</b> (o sistema lança a diferença) ou <b>Parcelar saldo</b> (renegocia a dívida antiga). Depois toque em <b>Conta ajustada</b>. Uma conta revisada só volta pro sorteio depois de ${AJ_REV} dias.</div>
+  <div class="mut" style="font-size:12px;padding:14px 16px;line-height:1.5">Abra a conta, compare com o extrato do PagVendas e corrija: <b>Lançamento manual</b> (venda, pagamento ou ajuste com a data que quiser), <b>Corrigir saldo</b> (o sistema lança a diferença) ou <b>Parcelar saldo</b> (renegocia a dívida antiga). Depois toque em <b>Conta ajustada</b>: o cliente ganha o selo de verificado. Uma conta revisada só volta pro sorteio depois de ${AJ_REV} dias.</div>
   <div style="height:40px"></div></div>`;};
 function recList(q){q=(q||'').trim();const nq=norm(q),dq=onlyDigits(q),today=isoDay(Date.now());
   const cs=DB.clients.map(c=>({c,s:saldo(c.id)})).filter(({c,s})=>q?(norm(c.name).includes(nq)||(dq.length>=3&&onlyDigits(c.phone).includes(dq))):s>0).sort((a,b)=>a.c.name.localeCompare(b.c.name,'pt-BR'));
   if(!cs.length)return `<div class="empty">${q?'Nenhum cliente encontrado':'Ninguém com conta em aberto'}</div>`;
   return cs.map(({c,s})=>{const late=s>0&&parcelsOf(c.id).some(p=>p.rest>0&&p.due<today);
-    return `<button class="row" onclick="A.recCli('${c.id}')"><span class="av">${esc(initials(c.name))}</span><div class="grow"><div class="t">${esc(c.name)} ${late?'<span class="st atrasada">Atrasado</span>':''}</div><div class="s">${c.phone?fPhone(c.phone):'sem telefone'}</div></div><span class="money ${s>0?'pos':''}">${brl(s)}</span></button>`;}).join('')+'<div style="height:60px"></div>';}
+    return `<button class="row" onclick="A.recCli('${c.id}')"><span class="av">${esc(initials(c.name))}</span><div class="grow"><div class="t">${esc(c.name)} ${selo(c)} ${late?'<span class="st atrasada">Atrasado</span>':''}</div><div class="s">${c.phone?fPhone(c.phone):'sem telefone'}</div></div><span class="money ${s>0?'pos':''}">${brl(s)}</span></button>`;}).join('')+'<div style="height:60px"></div>';}
 S.receber=()=>`<div class="hdr" style="background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.1)"><button class="ib" style="color:var(--pri)" onclick="A.back()">${ic('back')}</button>
   <input id="rq" placeholder="Quem está pagando?" oninput="$('#rlist').innerHTML=recList(this.value)" autocomplete="off"></div>
   <div class="sec">Clientes com conta em aberto</div><div class="body" id="rlist">${recList('')}</div>`;
@@ -1345,7 +1353,7 @@ const A={
   ajOpen(cid){const c=cli(cid);if(!c)return;push('cliente',{id:cid,aj:1,s0:saldo(cid),cnt:0});},
   ajSkip(cid){const d=isoDay(Date.now());ui.ajSkip[d]=(ui.ajSkip[d]||[]).concat(cid);render.keep=true;render();toast('Pulada. Sorteei outra 🎲');},
   ajOk(cid){const top=screens[screens.length-1],p=top&&top.n==='cliente'?top.p:{};const r=ajGet(),prev=r.accs[cid],before=Object.keys(r.accs).length;
-    r.accs={...r.accs,[cid]:{at:Date.now(),by:me(),n:(prev&&prev.n||0)+(p.cnt||0),s0:prev?prev.s0:(p.s0??saldo(cid)),s1:saldo(cid)}};p.cnt=0;
+    r.accs={...r.accs,[cid]:{at:Date.now(),by:me(),n:(prev&&prev.n||0)+(p.cnt||0),s0:prev?prev.s0:(p.s0??saldo(cid)),s1:saldo(cid)}};p.cnt=0;const vc=cli(cid);if(vc&&!vc.ver)vc.ver=Date.now();
     const after=Object.keys(r.accs).length,hit=before<AJ_META&&after>=AJ_META;if(hit&&!r.doneAt){r.doneAt=Date.now();r.by=me();}
     save();pop();if(hit)setTimeout(()=>A.ajParty(),250);else toast(after<AJ_META?`Conta ajustada ✓ Falta${AJ_META-after>1?'m':''} ${AJ_META-after} pra meta`:'Conta ajustada ✓');},
   ajParty(){const r=ajRow();if(!r)return;const sk=ajStreak(),vals=Object.values(r.accs||{}),nl=vals.reduce((s,x)=>s+(x.n||0),0),dif=vals.reduce((s,x)=>s+Math.abs((x.s1||0)-(x.s0||0)),0);
@@ -1512,7 +1520,7 @@ const A={
     const fp=s.pays.find(p=>p.method==='fiado'&&p.parcels&&p.parcels.length);
     if(fp){const N=fp.parcels.length;
       t+=`\n\n*A prazo${N>1?` em ${N}x`:''}: ${brl(fp.amount)}*\n`+fp.parcels.map(p=>`${N>1?`${p.n}/${N}`:'Vencimento'} • ${WD[fromISO(p.due).getDay()].replace('.','')} ${fShort(p.due)} • ${brl(p.amount)}`).join('\n');}
-    if(c&&s.pays.some(p=>p.method==='fiado'))t+=`\nTotal da conta: ${brl(saldo(c.id))}`;
+    if(isVer(c)&&s.pays.some(p=>p.method==='fiado'))t+=`\nTotal da conta: ${brl(saldo(c.id))}`;
     t+=`\n\nObrigada pela preferência! 💕`;
     openLink(`https://wa.me/${c&&c.phone?'55'+onlyDigits(c.phone):''}?text=${encodeURIComponent(t)}`,'_blank');},
   print(id){sendPrint(cupomVenda(DB.sales.find(x=>x.id===id)));},
@@ -1549,6 +1557,7 @@ const A={
     formModal('Período',`<label class="fld"><span>Data de início</span><input type="date" id="pf" value="${d0}"></label><label class="fld"><span>Data de término</span><input type="date" id="pt" value="${d1}"></label>`,
      ()=>{top.from=$('#pf').value;top.to=$('#pt').value;closeModal();render();},`<button class="lnk" onclick="A.back();A.periodClear()">Limpar filtro</button>`);},
   periodClear(){const top=screens[screens.length-1].p;delete top.from;delete top.to;render();},
+  verTog(id){const c=cli(id),on=isVer(c);confirmBox(on?'Tirar o selo':'Dar o selo de verificado',on?`A conta de <b>${esc(c.name)}</b> volta para a lista de contas a verificar e o saldo deixa de ir nos comprovantes.`:`A conta de <b>${esc(c.name)}</b> está 100% certa, com saldo de <b>${brl(saldo(id))}</b>? Os comprovantes passam a mostrar quanto ainda falta pagar.`,on?'Tirar selo':'Dar selo',()=>{c.ver=on?0:Date.now();save();render.keep=true;render();toast(on?'Selo retirado':'Conta verificada ✓');});},
   repDate(k,v,f,t){if(!v||v<'2000')return;const d={repFrom:f,repTo:t,[k]:v};if(d.repFrom>d.repTo){if(k==='repFrom')d.repTo=v;else d.repFrom=v;}Object.assign(ui,d,{rep:'per'});render();},
   async envImg(){const E=ENV;if(!E)return;
     try{if(navigator.canShare&&navigator.canShare({files:[E.file]})){await navigator.share({files:[E.file]});return;}}catch(e){if(e.name==='AbortError')return;}
@@ -1574,8 +1583,8 @@ const A={
     DB.moves.push({id:uid(),clientId:top.id,type:'pagamento',amount:top.val,date:Date.now(),method:m,saleId:null});save();screens.pop();const mv=DB.moves[DB.moves.length-1];screens.push({n:'recibo',p:{id:mv.id}});render();if(PS.autoRec)sendPrint(cupomRecibo(mv));if(top.quick){const c=cli(mv.clientId);if(c&&c.phone)A.reciboZap(mv.id);}},
   estornar(mid){confirmBox('Estornar pagamento','O valor volta para a conta da cliente. Desfazer esse pagamento?','Estornar',()=>{DB.moves=DB.moves.filter(x=>x.id!==mid);save();pop();toast('Pagamento estornado');},true);},
   reciboTxt(mid){const m=DB.moves.find(x=>x.id===mid),c=cli(m.clientId),r=reciboData(m);
-    let t=`*Estoque da Valéria*\n*Comprovante de recebimento*\n${fDT(m.date)}\n\nCliente: ${c.name}\nValor recebido: *${brl(m.amount)}*\nForma: ${METH[m.method]||''}\n\n${r.rest>0?`Saldo restante: *${brl(r.rest)}*`:r.rest<0?`Crédito a favor: *${brl(-r.rest)}*`:'*Conta quitada!* 🎉'}`;
-    const V=r.rest>0&&vencRec(m);if(V)t+=V.so?`\n\nParcela vencida em: *${dueExt(V.due)}* (${wdExt(V.due)})`:'\n\nVocê ainda tem parcela vencida em aberto.';
+    let t=`*Estoque da Valéria*\n*Comprovante de recebimento*\n${fDT(m.date)}\n\nCliente: ${c.name}\nValor recebido: *${brl(m.amount)}*\nForma: ${METH[m.method]||''}${!isVer(c)?'':'\n\n'+(r.rest>0?`Saldo restante: *${brl(r.rest)}*`:r.rest<0?`Crédito a favor: *${brl(-r.rest)}*`:'*Conta quitada!* 🎉')}`;
+    const V=isVer(c)&&r.rest>0&&vencRec(m);if(V)t+=V.so?`\n\nParcela vencida em: *${dueExt(V.due)}* (${wdExt(V.due)})`:'\n\nVocê ainda tem parcela vencida em aberto.';
     return t+`\n\nObrigada! 💕`;},
   reciboZap(mid){push('envio',{k:'recibo',id:mid});},
   reciboMsg(mid){const c=cli(DB.moves.find(x=>x.id===mid).clientId);openLink(`https://wa.me/${c.phone?'55'+onlyDigits(c.phone):''}?text=${encodeURIComponent(A.reciboTxt(mid))}`);},
