@@ -273,7 +273,7 @@ const T={
  rot:{t:'rotinas',to:x=>({id:x.id,contas:x.accs||{},cobrancas_em:x.cobrAt?new Date(x.cobrAt).toISOString():null,concluida_em:x.doneAt?new Date(x.doneAt).toISOString():null,por:x.by||null}),
    from:r=>({id:r.id,accs:r.contas||{},cobrAt:r.cobrancas_em?+new Date(r.cobrancas_em):0,doneAt:r.concluida_em?+new Date(r.concluida_em):0,by:r.por||''})}
 };
-const APP_VER=16;
+const APP_VER=17;
 const ORDER=['clients','products','pix','accs','sales','moves','cobr','rot'];
 const norm1=(k,o)=>JSON.stringify(T[k].to(o));
 let SYNC={snap:{},out:[]};
@@ -389,11 +389,21 @@ function parcelsOf(clientId,upTo=Infinity){
   const rn=vs.filter(v=>isAdj(v)&&/^Renegocia/i.test(v.obs||'')).reduce((t,v)=>Math.max(t,v.date),0),grp=p=>p.saleDate<rn?0:1;
   list.sort((a,b)=>grp(a)-grp(b)||a.due.localeCompare(b.due)||a.saleDate-b.saleDate);
   let pay=DB.moves.filter(m=>m.clientId===clientId&&m.type==='pagamento'&&m.date<=upTo).reduce((s,m)=>s+m.amount,0);const today=isoDay(Date.now());
-  list.forEach(p=>{const u=Math.max(0,Math.min(pay,p.amount));pay-=u;p.rest=p.amount-u;p.st=p.rest<=0?'paga':p.due<today?'atrasada':p.due===today?'hoje':'aberta';});
+  /* pg = valor que já estava pago quando alguém mudou um vencimento: fica preso na parcela, mesmo com a data nova */
+  list.forEach(p=>{p.pre=Math.max(0,Math.min(pay,p.pg||0,p.amount));pay-=p.pre;});
+  list.forEach(p=>{const u=p.pre+Math.max(0,Math.min(pay,p.amount-p.pre));pay-=u-p.pre;p.rest=p.amount-u;p.st=p.rest<=0?'paga':p.due<today?'atrasada':p.due===today?'hoje':'aberta';});
   return list;}
 const ST_LBL={atrasada:'Atrasada',hoje:'Vence hoje',aberta:'Em aberto',paga:'Paga'};
 const saldoAt=(id,t)=>DB.moves.filter(m=>m.clientId===id&&m.date<=t).reduce((s,m)=>s+(m.type==='venda'?m.amount:-m.amount),0);
 const saldo=id=>DB.moves.filter(m=>m.clientId===id).reduce((s,m)=>s+(m.type==='venda'?m.amount:-m.amount),0);
+/* muda os vencimentos de uma compra sem mexer no que já foi pago em cada parcela da conta */
+const parcBase=m=>m.parcels&&m.parcels.length?m.parcels:[{n:1,amount:m.amount,due:isoDay(m.date)}];
+function syncParc(m){const s=m.saleId&&DB.sales.find(x=>x.id===m.saleId),f=s&&(s.pays.find(p=>p.method==='fiado'&&p.amount===m.amount)||s.pays.find(p=>p.method==='fiado'));if(f)f.parcels=m.parcels.map(x=>({...x}));}
+function setDues(m,due){const antes=parcelsOf(m.clientId),ps=parcBase(m),min=due.filter((d,i)=>d!==ps[i].due).sort()[0];if(!min)return;
+  m.parcels=ps.map((p,i)=>({...p,due:due[i]}));
+  antes.forEach(a=>{const pg=a.amount-a.rest;if(pg<=0||(a.moveId!==m.id&&a.due<min))return;
+    const v=DB.moves.find(x=>x.id===a.moveId);v.parcels=parcBase(v).map(p=>p.n===a.n?{...p,pg}:p);if(v!==m)syncParc(v);});
+  syncParc(m);}
 /* lançamentos de ajuste (forma 'ajuste'): corrigem a conta, mas não são dinheiro que entrou no caixa */
 const isAdj=m=>m.method==='ajuste';
 function mvLabel(m){
@@ -522,7 +532,7 @@ function confCands(q){const today=isoDay(Date.now()),soon=isoDay(Date.now()+3*86
 
 /* ================= ESTADO DE TELA ================= */
 const ui={tab:'vender',vtab:'prod',search:'',cat:'',grid:false,typed:'',cart:[],disc:null,fee:0,clientId:null,split:false,pays:[],
-  hideHome:true,hideFiado:false,ignoreZero:false,fSearch:null,fSort:'az',rep:'hoje',caixaDay:isoDay(Date.now()),lastSale:null,pickCb:null,ajSkip:{}};
+  hideHome:true,hideFiado:false,ignoreZero:false,fSearch:null,fSort:'az',rep:'hoje',repFrom:'',repTo:'',caixaDay:isoDay(Date.now()),lastSale:null,pickCb:null,ajSkip:{}};
 let screens=[],modals=[];
 /* rascunho da venda: o carrinho fica guardado no aparelho e volta se a página recarregar */
 const DRAFT_KEY=KEY+'_rascunho',DRAFT_F=['cart','disc','fee','clientId','typed','vtab'];
@@ -762,7 +772,7 @@ S.sucesso=()=>{
   ${s.pays.some(p=>p.method==='fiado')&&c?`<div class="kv"><span>Total da conta a prazo</span><b class="neg">${brl(saldo(c.id))}</b></div>`:''}
   <div class="kv"><span>Data</span><span>${fDT(s.date)}</span></div>
   ${parcHtml(s)}</div></div>
-  <div style="padding:12px 16px 6px"><button class="btn" onclick="A.comprovante('${s.id}')">Comprovante</button>
+  <div style="padding:12px 16px 6px"><div style="display:flex;gap:10px"><button class="btn" onclick="A.push('envio',{k:'venda',id:'${s.id}'})">${ic('wa',20)} Enviar no WhatsApp</button><button class="btn out" style="width:64px;flex-shrink:0" title="Imprimir" onclick="A.print('${s.id}')">${ic('print',22)}</button></div>
   <button class="lnk" style="width:100%;text-transform:none;font-size:14px;padding:16px" onclick="A.newSale()">Voltar para o início</button></div>`;
 };
 function parcHtml(s){const f=s.pays.find(p=>p.method==='fiado'&&p.parcels&&p.parcels.length>1);if(!f)return '';
@@ -791,7 +801,7 @@ S.cliente=p=>{
   const s=saldo(c.id);const f=p.from?dayStart(new Date(p.from+'T00:00')):0,to=p.to?dayStart(new Date(p.to+'T00:00'))+864e5:Infinity;
   const mv=DB.moves.filter(m=>m.clientId===c.id&&m.date>=f&&m.date<to).sort((a,b)=>b.date-a.date);
   return `<div class="hdr"><button class="ib" onclick="A.back()">${ic('back')}</button><span style="flex:1"></span>
-   ${c.phone?`<button class="ib" onclick="A.extrato('${c.id}')" title="Enviar extrato no WhatsApp">${ic('wa')}</button>`:''}<button class="ib" onclick="A.period()">${ic('filter')}</button></div>
+   <button class="ib" onclick="A.push('envio',{k:'conta',id:'${c.id}'})" title="Enviar conta no WhatsApp">${ic('wa')}</button><button class="ib" onclick="A.period()">${ic('filter')}</button></div>
   <div class="body"><div class="cli-hd">
    <div class="ln"><span class="mut">Vencimento</span><span style="display:flex;align-items:center;gap:10px">${dueLabel(c)||'-'} <button class="ib" style="width:34px;height:34px" onclick="A.cliForm('${c.id}')">${ic('pencil',22)}</button></span></div>
    <div class="ln"><span class="mut">Contato</span><span>${c.phone?fPhone(c.phone):'Não cadastrado'}</span></div>
@@ -802,7 +812,7 @@ S.cliente=p=>{
    ${p.aj?(()=>{const k=ajRow()&&ajRow().accs[c.id];return `<div class="rot ok" style="font-size:13px;line-height:1.45">🎯 <b>Ajuste de conta</b>: compare com o PagVendas. Lance o que faltou (com a data certa), corrija o saldo ou parcele a dívida antiga. Quando a conta estiver certa, toque em <b>Conta ajustada</b>.${k?`<div style="margin-top:6px;color:var(--ok)">✓ Ajustada por ${esc(k.by)} às ${fHM(k.at)}</div>`:''}</div>`;})():''}
    ${p.from||p.to?`<div class="sec" style="display:flex;justify-content:space-between;align-items:center">Período filtrado<button class="lnk" style="padding:0" onclick="A.periodClear()">limpar</button></div>`:''}
    ${(()=>{const op=parcelsOf(c.id).filter(p=>p.rest>0);if(!op.length)return '';
-     return `<div class="sec">Parcelas em aberto</div>`+op.map(p=>`<div class="row"><div class="grow"><div class="t">${p.n}/${p.of} · vence ${fShort(p.due)}</div><div class="s">Compra de ${fDate(p.saleDate)}</div></div><div class="right"><div class="money">${brl(p.rest)}</div><span class="st ${p.st}">${ST_LBL[p.st]}</span></div></div>`).join('')+`<div class="sec">Movimentações</div>`;})()}
+     return `<div class="sec">Parcelas em aberto</div>`+op.map(p=>`<button class="row" onclick="A.dueOne('${p.moveId}',${p.n})" title="Mudar vencimento"><div class="grow"><div class="t"><b>${parcTit(p)}</b></div><div class="s">${parcOrig(p)}</div><div style="margin-top:6px;color:var(--pri);font-weight:600;font-size:13.5px;display:flex;align-items:center;gap:6px">${ic('cal',15,2)} Vence ${fShort(p.due)} ${ic('pencil',13)}</div></div><div class="right"><div class="money">${brl(p.rest)}</div><span class="st ${p.st}">${ST_LBL[p.st]}</span></div></button>`).join('')+`<div class="sec">Movimentações</div>`;})()}
    ${mv.length?mv.map(m=>`<button class="mv" onclick="A.mvDetail('${m.id}')"><div class="d">${fDate(m.date)}</div><div class="l"><span>${mvLabel(m)}</span><span class="${m.type==='venda'?'neg':'pos'}">${m.type==='venda'?'+ ':'- '}${brl(m.amount)}</span></div>${m.type==='pagamento'&&m.method&&!isAdj(m)?`<div style="font-size:14px;margin-top:4px">${METH[m.method]||''}</div>`:''}${m.obs?`<div class="mut" style="font-size:12.5px;margin-top:4px">${esc(m.obs)}</div>`:''}${m.parcels&&m.parcels.length>1?`<div class="mut" style="font-size:12.5px;margin-top:4px">${m.parcels.length}x · ${m.parcels.map(q=>fShort(q.due).slice(0,5)).join(', ')}</div>`:''}</button>`).join(''):`<div class="empty">Nenhuma movimentação</div>`}
    <div style="height:${p.aj?150:90}px"></div></div>
   <button class="fab" style="${p.aj?'bottom:86px':''}" onclick="A.push('baixa',{id:'${c.id}',val:${Math.max(0,s)}})">${ic('plus',28,2.4)}</button>
@@ -819,13 +829,110 @@ S.baixa=p=>{
     return `<div class="chips" style="background:#fff;padding-top:0"><button class="${p.val===nx.rest?'on':''}" onclick="A.baixaSet(${nx.rest})">Próxima parcela ${brl(nx.rest)} (${fShort(nx.due).slice(0,5)})</button><button class="${p.val===s0?'on':''}" onclick="A.baixaSet(${s0})">Saldo todo</button></div>`;})()}
   <div class="sec">Recebido em</div>${['dinheiro','pix','debito','credito'].map(m).join('')}</div>`;
 };
+/* ================= IMAGENS PARA O CLIENTE (conta e comprovante) ================= */
+const WDL=['domingo','segunda','terça','quarta','quinta','sexta','sábado'],MOL=['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+const dueFull=s=>`${WDL[fromISO(s).getDay()]}, ${fShort(s)}`;
+const moName=ym=>{const [y,m]=ym.split('-').map(Number);return MOL[m-1]+(y!==new Date().getFullYear()?' de '+y:'');};
+const cap1=s=>s.charAt(0).toUpperCase()+s.slice(1);
+const plural=(n,a,b)=>`${n} ${n===1?a:b}`;
+const parcTit=p=>p.of>1?`Parcela ${p.n} de ${p.of}`:'Parcela única';
+function parcOrig(p){const m=DB.moves.find(x=>x.id===p.moveId)||{},d=fShort(isoDay(p.saleDate)),l=mvLabel({...m,type:'venda'});
+  return l==='Venda'?`da compra de ${d}`:/^Renegocia/.test(l)?`da renegociação de ${d}`:l==='Saldo anterior'?`do saldo anterior (${d})`:`do ajuste de ${d}`;}
+function parcItens(p){const m=DB.moves.find(x=>x.id===p.moveId),s=m&&m.saleId&&DB.sales.find(x=>x.id===m.saleId);return s?[...new Set(s.items.map(i=>i.name))].join(', '):'';}
+/* fatura: o que pagar agora = atrasadas + mês atual; se não houver nada, o próximo mês com parcela */
+function faturaData(cid){const ps=parcelsOf(cid).filter(p=>p.rest>0),today=isoDay(Date.now());let ym=today.slice(0,7);
+  let agora=ps.filter(p=>p.due.slice(0,7)<=ym);
+  if(!agora.length&&ps.length){ym=ps.map(p=>p.due.slice(0,7)).sort()[0];agora=ps.filter(p=>p.due.slice(0,7)===ym);}
+  const sum=l=>l.reduce((s,p)=>s+p.rest,0),by=(a,b)=>a.due.localeCompare(b.due)||a.saleDate-b.saleDate,dep={};
+  ps.filter(p=>!agora.includes(p)).sort(by).forEach(p=>(dep[p.due.slice(0,7)]=dep[p.due.slice(0,7)]||[]).push(p));agora.sort(by);
+  const atr=agora.filter(p=>p.st==='atrasada'),so=atr.length>0&&atr.length===agora.length;
+  return {total:saldo(cid),agora,ym,atr:sum(atr),valor:sum(agora),titulo:so?'Valor em atraso':'A pagar em '+moName(ym),soAtraso:so,
+    depois:Object.keys(dep).sort().map(k=>({ym:k,ps:dep[k],total:sum(dep[k])}))};}
+/* mini "editor" em canvas: desenha uma vez só pra medir a altura e outra pra valer */
+const IW=1080,IP=56;
+function imgDoc(build){const run=h=>{const cv=document.createElement('canvas');cv.width=IW;cv.height=h;const g=cv.getContext('2d');g.textBaseline='alphabetic';
+    g.fillStyle='#FFF6FA';g.fillRect(0,0,IW,h);const D={g,y:0};
+    D.font=(s,w=400,i)=>g.font=`${i?'italic ':''}${w} ${s}px Roboto,"Segoe UI",system-ui,-apple-system,sans-serif`;
+    D.t=(s,x,y,o={})=>{D.font(o.s||34,o.w,o.i);g.fillStyle=o.c||'#3d1a2b';g.textAlign=o.a||'left';s=String(s);
+      if(o.max&&g.measureText(s).width>o.max){while(s.length>1&&g.measureText(s+'…').width>o.max)s=s.slice(0,-1);s=s.trimEnd()+'…';}
+      g.fillText(s,x,y);return g.measureText(s).width;};
+    D.fit=(s,max,o)=>{let z=o.s;for(D.font(z,o.w);z>30&&g.measureText(s).width>max;)D.font(z-=2,o.w);return z;};
+    D.box=(x,y,w,h,r,f,st)=>{g.beginPath();if(g.roundRect)g.roundRect(x,y,w,h,r);else{g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath();}
+      if(f){g.fillStyle=f;g.fill();}if(st){g.strokeStyle=st;g.lineWidth=2;g.stroke();}};
+    D.line=(y,x=IP+36)=>{g.strokeStyle='#F4DDE7';g.lineWidth=2;g.beginPath();g.moveTo(x,y);g.lineTo(IW-x,y);g.stroke();};
+    D.grad=(y,h,a,b)=>{const k=g.createLinearGradient(0,y,IW,y+h);k.addColorStop(0,a);k.addColorStop(1,b);return k;};
+    build(D);return [cv,Math.ceil(D.y)];};
+  return run(run(10)[1])[0];}
+function imgTopo(D,sub,nome,linha){const g=D.g;g.fillStyle=D.grad(0,190,'#F9C3D8','#F4A3C4');g.fillRect(0,0,IW,190);
+  g.beginPath();g.arc(IP+52,95,52,0,7);g.fillStyle='#fff';g.fill();
+  g.save();g.translate(IP+52,95);g.scale(.92,.92);g.strokeStyle='#D93D7C';g.lineWidth=7;g.lineCap=g.lineJoin='round';
+  g.stroke(new Path2D('M11 0A11 11 0 1 1-11 0A11 11 0 1 1 11 0M0-11C-8-26-6-38 0-38s8 12 0 27M11 0C26-8 38-6 38 0s-12 8-27 0M0 11C8 26 6 38 0 38s-8-12 0-27M-11 0C-26 8-38 6-38 0s12-8 27 0'));g.restore();
+  D.t('Estoque da Valéria',IP+132,88,{s:54,w:700,i:1,c:'#7a1f48'});D.t(sub,IP+132,138,{s:36,c:'#7a1f48'});
+  D.y=190+80;if(nome){D.t(nome,IP,D.y,{s:54,w:700,c:'#6a1c40',max:IW-IP*2});D.y+=52;}
+  D.t(linha,IP,D.y,{s:34,c:'#94707f'});D.y+=40;}
+function imgHero(D,tit,val,sub,pill,cor){const h=pill?356:290,y=D.y;D.box(IP,y,IW-IP*2,h,36,D.grad(y,h,...(cor||['#D93D7C','#EE6FA3'])));
+  D.t(tit,IW/2,y+72,{s:42,w:500,c:'#fff',a:'center'});D.t(val,IW/2,y+188,{s:116,w:700,c:'#fff',a:'center'});D.t(sub,IW/2,y+248,{s:38,c:'#fff',a:'center'});
+  if(pill){D.font(34,700);const w=D.g.measureText(pill).width+56;D.box(IW/2-w/2,y+274,w,56,28,'#fff');D.t(pill,IW/2,y+314,{s:34,w:700,c:'#C43333',a:'center'});}
+  D.y=y+h+28;}
+function imgTotal(D,tit,sub,val){const y=D.y;D.box(IP,y,IW-IP*2,150,32,'#FDE1EC','#F4A3C4');D.t(tit,IP+36,y+66,{s:42,w:700,c:'#6a1c40'});D.t(sub,IP+36,y+112,{s:31,c:'#94607a'});
+  D.t(val,IW-IP-36,y+94,{s:62,w:700,c:'#6a1c40',a:'right'});D.y=y+150+28;}
+function imgSec(D,t,r){D.y+=46;D.t(t,IP+4,D.y,{s:40,w:700,c:'#6a1c40'});if(r)D.t(r,IW-IP-4,D.y,{s:40,w:700,c:'#6a1c40',a:'right'});D.y+=24;}
+/* linhas: {t título, l linhas de baixo, v valor, r texto sob o valor, red} */
+function imgRows(D,rows){const hs=rows.map(r=>72+(r.l||[]).length*44+(r.l&&r.l.length?12:14)),y0=D.y;D.box(IP,y0,IW-IP*2,hs.reduce((a,b)=>a+b,0),30,'#fff','#F4DDE7');let y=y0;
+  rows.forEach((r,i)=>{if(i)D.line(y);const vw=D.t(r.v,IW-IP-36,y+56,{s:44,w:700,a:'right'});const mx=IW-IP*2-72-24;
+    D.t(r.t,IP+36,y+56,{s:40,w:r.w||700,max:mx-vw});let rw=0;if(r.r)rw=D.t(r.r,IW-IP-36,y+104,{s:32,w:r.red?700:500,c:r.red?'#C43333':'#D93D7C',a:'right'});
+    (r.l||[]).forEach((x,k)=>D.t(x,IP+36,y+104+k*44,{s:k?30:34,c:k?'#94707f':'#5a3346',max:k?mx:mx-rw}));y+=hs[i];});D.y=y+28;}
+function imgFim(D,t){D.y+=48;D.t(t,IW/2,D.y,{s:36,w:500,c:'#D93D7C',a:'center'});D.y+=52;}
+function imgConta(cid){const c=cli(cid),F=faturaData(cid),today=isoDay(Date.now());
+  return imgDoc(D=>{imgTopo(D,'Resumo da sua conta',c.name,`Situação em ${fShort(today)}`);
+    if(F.total<=0){if(F.total<0)imgHero(D,'Você tem crédito na loja',brl(-F.total),'Pode usar na próxima compra',null,['#2E9E5B','#57BF82']);
+      else imgHero(D,'Sua conta está','Em dia','Nenhum valor em aberto',null,['#2E9E5B','#57BF82']);imgFim(D,'Obrigada pela preferência!');return;}
+    const ds=[...new Set(F.agora.map(p=>p.due))],n=F.agora.length;
+    imgHero(D,F.titulo,brl(F.valor),ds.length===1?`${F.soAtraso?'Venceu':ds[0]===today?'Vence hoje,':'Vence'} ${dueFull(ds[0])}`:`${plural(n,'parcela','parcelas')}, veja as datas abaixo`,F.atr&&!F.soAtraso?`Inclui ${brl(F.atr)} em atraso`:null);
+    imgTotal(D,'Total da sua conta',F.depois.length?'Somando todos os meses':'Tudo o que falta pagar',brl(F.total));
+    const MAX=10,cut=n>MAX?MAX-1:n,rest=F.agora.slice(cut),row=p=>({t:parcTit(p),l:[parcOrig(p),p.rest<p.amount?`Já pagou ${brl(p.amount-p.rest)} de ${brl(p.amount)}`:'',parcItens(p)].filter(Boolean),v:brl(p.rest),r:p.st==='atrasada'?`venceu ${fShort(p.due).slice(0,5)}`:p.st==='hoje'?'vence hoje':`vence ${fShort(p.due).slice(0,5)}`,red:p.st==='atrasada'});
+    imgSec(D,F.soAtraso?'O que está em atraso':`O que entra em ${moName(F.ym)}`);
+    const rows=F.agora.slice(0,cut).map(row);
+    if(rest.length)rows.push({t:`Mais ${plural(rest.length,'parcela','parcelas')}`,l:['de outras compras em aberto'],v:brl(rest.reduce((s,p)=>s+p.rest,0))});
+    imgRows(D,rows);
+    if(F.depois.length){const nf=F.depois.reduce((s,m)=>s+m.ps.length,0);
+      if(nf<=6)F.depois.forEach(m=>{imgSec(D,cap1(moName(m.ym)),m.ps.length>1?brl(m.total):'');imgRows(D,m.ps.map(row).map(r=>({...r,l:r.l.slice(0,1)})));});
+      else{imgSec(D,'Próximos meses');imgRows(D,F.depois.map(m=>({t:cap1(moName(m.ym)),l:[m.ps.length===1?`${parcTit(m.ps[0])} ${parcOrig(m.ps[0])}`:plural(m.ps.length,'parcela','parcelas')],v:brl(m.total)})));}}
+    imgFim(D,'Qualquer dúvida, é só chamar!');});}
+function imgVenda(id){const s=DB.sales.find(x=>x.id===id),c=cli(s.clientId),fp=s.pays.filter(p=>p.method==='fiado'),pg=s.pays.filter(p=>p.method!=='fiado');
+  return imgDoc(D=>{imgTopo(D,'Comprovante de compra',c&&c.name,`Compra feita em ${fDT(s.date).replace(' - ',' às ')}`);
+    imgHero(D,'Total da compra',brl(s.total),s.pays.map(p=>METH[p.method]+(p.parcels&&p.parcels.length>1?` em ${p.parcels.length}x`:'')).join(' + '));
+    imgSec(D,'O que você levou');
+    imgRows(D,s.items.map(i=>({t:`${i.qty}x ${i.name}`,w:500,l:[i.qty>1?`${brl(i.price)} cada`:'',i.disc?`Desconto de ${brl(i.disc)}`:''].filter(Boolean),v:brl(i.price*i.qty-(i.disc||0))})));
+    const di=(s.disc||0)-s.items.reduce((t,i)=>t+(i.disc||0),0),ex=[];if(di>0)ex.push({t:'Desconto',w:500,v:'-'+brl(di)});if(s.fee)ex.push({t:'Taxa',w:500,v:brl(s.fee)});if(ex.length)imgRows(D,ex);
+    if(pg.length&&s.pays.length>1){imgSec(D,'Pago na hora');imgRows(D,pg.map(p=>({t:METH[p.method],w:500,v:brl(p.amount)})));}
+    fp.forEach(f=>{const ps=f.parcels&&f.parcels.length?f.parcels:null;imgSec(D,ps&&ps.length>1?`Suas ${ps.length} parcelas`:'Para pagar depois');
+      imgRows(D,ps?ps.map(p=>({t:ps.length>1?`Parcela ${p.n} de ${ps.length}`:'Parcela única',l:[`Vence ${dueFull(p.due)}`],v:brl(p.amount)})):[{t:'A prazo',v:brl(f.amount)}]);});
+    if(c&&fp.length){const t=saldo(c.id),mv=DB.moves.filter(m=>m.saleId===s.id&&m.type==='venda').map(m=>m.id),am=fp.reduce((x,f)=>x+f.amount,0),
+        ta=parcelsOf(c.id).filter(p=>mv.includes(p.moveId)).reduce((x,p)=>x+p.rest,0),ou=t-ta,dp=DB.moves.some(m=>m.clientId===c.id&&m.type==='venda'&&m.date>s.date&&!mv.includes(m.id)),so=ta>0&&ou>0;
+      if(so){imgSec(D,'Somando na sua conta');imgRows(D,[{t:dp?'Outras compras':'Compras anteriores',w:500,l:['O que ainda falta pagar delas'],v:brl(ou)},{t:'Esta compra',w:500,l:ta<am?['O que ainda falta pagar dela']:[],v:'+ '+brl(ta)}]);}
+      if(t>0)imgTotal(D,'Total da sua conta',so?(dp?'Outras compras + esta':'Compras anteriores + esta'):'Tudo o que falta pagar',brl(t));}
+    imgFim(D,'Obrigada pela preferência!');});}
+/* tela de envio: mostra a imagem pronta e manda pelo WhatsApp */
+let ENV=null;
+S.envio=p=>{const ct=p.k==='conta',c=ct?cli(p.id):cli((DB.sales.find(x=>x.id===p.id)||{}).clientId);if(ct?!c:!DB.sales.some(x=>x.id===p.id))return hdr('Enviar');
+  const url=(ct?imgConta(p.id):imgVenda(p.id)).toDataURL('image/png'),nm=`${ct?'conta':'compra'}${c?'-'+norm(c.name).replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''):''}.png`;
+  ENV={url,nm,file:new File([unb64(url.split(',')[1])],nm,{type:'image/png'})};
+  return `${hdr(ct?'Enviar conta':'Enviar comprovante')}<div class="body" style="padding:14px 16px;background:#f7e8ef"><img src="${url}" alt="Prévia da imagem" style="width:100%;display:block;border-radius:14px;box-shadow:0 3px 14px rgba(120,40,80,.18)"></div>
+  <div style="padding:12px 16px 2px;background:#fff"><button class="btn" onclick="A.envImg()">${ic('wa',20)} Enviar no WhatsApp</button>
+  <div style="display:flex;justify-content:space-between"><button class="lnk" style="text-transform:none;font-size:13.5px" onclick="A.envSave()">Salvar imagem</button><button class="lnk" style="text-transform:none;font-size:13.5px" onclick="A.${ct?'extrato':'zap'}('${p.id}')">Enviar só o texto</button></div></div>`;};
 S.relatorio=()=>{
   const now=Date.now(),t0=dayStart(now);
-  const from={hoje:t0,'7d':t0-6*864e5,mes:+new Date(new Date(now).getFullYear(),new Date(now).getMonth(),1),tudo:0}[ui.rep];
-  const ss=DB.sales.filter(s=>s.date>=from).sort((a,b)=>b.date-a.date);
+  const first=DB.sales.reduce((m,s)=>Math.min(m,s.date),now),per=ui.rep==='per';
+  const from=per?+new Date(ui.repFrom+'T00:00'):{hoje:t0,'7d':dayStart(t0-6*864e5+36e5),mes:+new Date(new Date(now).getFullYear(),new Date(now).getMonth(),1),tudo:dayStart(first)}[ui.rep];
+  const end=new Date((per?ui.repTo:isoDay(now))+'T00:00');end.setDate(end.getDate()+1);
+  const ss=DB.sales.filter(s=>s.date>=from&&s.date<+end).sort((a,b)=>b.date-a.date);
+  const df=per?ui.repFrom:isoDay(from),dt=per?ui.repTo:isoDay(now);
+  const fd=(k,l,v)=>`<label class="dt" style="flex:1;justify-content:center;${per?'background:var(--soft)':''}">${ic('cal',16,2)}<span>${l} ${fShort(v)}</span><input type="date" aria-label="${l}" value="${v}" onchange="A.repDate('${k}',this.value,'${df}','${dt}')" onclick="try{this.showPicker()}catch(e){}"></label>`;
   const ok=ss.filter(s=>!s.cancel);const tot=ok.reduce((s,x)=>s+x.total,0);
   const ch=(k,l)=>`<button class="${ui.rep===k?'on':''}" onclick="ui.rep='${k}';render()">${l}</button>`;
   return `${hdr('Relatório de vendas')}<div class="chips">${ch('hoje','Hoje')}${ch('7d','7 dias')}${ch('mes','Este mês')}${ch('tudo','Tudo')}</div>
+  <div style="display:flex;gap:8px;padding:0 12px 12px">${fd('repFrom','De',df)}${fd('repTo','Até',dt)}</div>
   <div class="card" style="margin-top:0;padding:14px 16px;display:flex;justify-content:space-between"><div><div class="mut" style="font-size:12px">Total vendido</div><div style="font-size:22px;font-weight:600">${brl(tot)}</div></div><div class="right"><div class="mut" style="font-size:12px">Vendas</div><div style="font-size:22px;font-weight:600">${ok.length}</div></div></div>
   <div class="body">${ss.length?ss.map(s=>{const c=cli(s.clientId);return `<button class="row" onclick="A.saleDetail('${s.id}')" style="${s.cancel?'opacity:.5':''}"><div class="grow"><div class="t">${s.items.map(i=>esc(i.name)).join(', ')}</div><div class="s">${fDate(s.date)} · ${fHM(s.date)} · ${s.pays.map(p=>METH[p.method]).join(' + ')}${c?' · '+esc(c.name):''}${s.cancel?' · CANCELADA':''}</div></div><span class="money" style="${s.cancel?'text-decoration:line-through':''}">${brl(s.total)}</span></button>`}).join(''):`<div class="empty">Nenhuma venda no período</div>`}</div>`;
 };
@@ -1293,14 +1400,18 @@ const A={
       m.amount=v;if(pay&&$('#ef'))m.method=$('#ef').value;m.obs=$('#eo').value.trim();A.ajTick(m.clientId);save();closeModal();
       const top=screens[screens.length-1];if(top&&top.n==='recibo')screens.pop();render.keep=true;render();toast('Lançamento atualizado');},
     `<button class="lnk" style="color:var(--neg)" onclick="A.mvDel('${m.id}')">Excluir</button>${multi?`<button class="lnk" onclick="A.dueEdit('${m.id}')">Vencimentos</button>`:''}`);},
+  dueOne(mid,n){const m=DB.moves.find(x=>x.id===mid);if(!m)return;const q=parcelsOf(m.clientId).find(x=>x.moveId===mid&&x.n===n);if(!q)return;
+    formModal('Mudar vencimento',`<div style="background:var(--soft);border-radius:12px;padding:14px 16px;margin-bottom:16px"><div style="display:flex;justify-content:space-between;font-weight:700;font-size:15.5px"><span>${parcTit(q)}</span><span>${brl(q.rest)}</span></div><div class="mut" style="font-size:13px;margin-top:4px">${parcOrig(q)}</div></div>
+      <label class="fld"><span>Nova data de vencimento</span><input id="dvo" type="date" value="${q.due}"></label>${q.of>1?'<div class="mut" style="font-size:12.5px">Só esta parcela muda. As outras ficam como estão.</div>':''}`,()=>{
+      const v=$('#dvo').value;if(!v||v<'2000'){toast('Escolha a data');return;}
+      setDues(m,parcBase(m).map(p=>p.n===n?v:p.due));save();closeModal();render.keep=true;render();toast(`${parcTit(q)}: vence ${fShort(v)}`);},
+      q.of>1?`<button class="lnk" onclick="A.dueEdit('${mid}')">Mudar todas</button>`:'');},
   dueEdit(mid){const m=DB.moves.find(x=>x.id===mid);if(!m)return;if(modals.length)closeModal();
     const ps=m.parcels&&m.parcels.length?m.parcels:[{n:1,amount:m.amount,due:isoDay(m.date)}];
     formModal('Datas de vencimento',`<div class="mut" style="font-size:13px;margin-bottom:8px">Compra de ${fDate(m.date)} · ${brl(m.amount)}${ps.length>1?` em ${ps.length}x`:''}</div>`+
       ps.map((p,i)=>`<label class="fld"><span>${ps.length>1?`${p.n}ª parcela · `:''}${brl(p.amount)}</span><input id="dv${i}" type="date" value="${p.due}"></label>`).join(''),()=>{
       const v=ps.map((p,i)=>$('#dv'+i).value);if(v.some(x=>!x)){toast('Preencha todas as datas');return;}if(v.some((x,i)=>i&&x<=v[i-1])){toast('Cada parcela precisa vencer depois da anterior');return;}
-      m.parcels=ps.map((p,i)=>({...p,due:v[i]}));
-      const s=m.saleId&&DB.sales.find(x=>x.id===m.saleId),f=s&&s.pays.find(p=>p.method==='fiado'&&p.amount===m.amount)||s&&s.pays.find(p=>p.method==='fiado');
-      if(f)f.parcels=m.parcels.map(x=>({...x}));
+      setDues(m,v);
       save();closeModal();render.keep=true;render();toast('Vencimentos atualizados');});},
   mvDel(mid){closeModal();confirmBox('Excluir lançamento','Apagar esse lançamento da conta? O saldo da cliente muda.','Excluir',()=>{const m=DB.moves.find(x=>x.id===mid);DB.moves=DB.moves.filter(x=>x.id!==mid);if(m)A.ajTick(m.clientId);save();const top=screens[screens.length-1];if(top&&top.n==='recibo')screens.pop();render();toast('Lançamento excluído');},true);},
 
@@ -1379,7 +1490,7 @@ const A={
   pReset(){const P=ui.parc;P.amts=splitAmount(P.amount,P.n);P.lock=[];render.keep=true;render();},
   pOk(){const P=ui.parc,am=P.amts;const ps=am.map((a,i)=>({n:i+1,amount:a,due:P.dates[i]}));ui.parc=null;screens.pop();P.cb(ps);},
   newSale(){screens=[];ui.tab='vender';render();},
-  comprovante(id){sheet(`<button class="row" onclick="A.back();A.zap('${id}')"><span style="color:var(--ok)">${ic('wa')}</span><div class="grow">Enviar por WhatsApp</div><span class="chev">${ic('chev',20)}</span></button>
+  comprovante(id){sheet(`<button class="row" onclick="A.back();A.push('envio',{k:'venda',id:'${id}'})"><span style="color:var(--ok)">${ic('wa')}</span><div class="grow">Enviar por WhatsApp</div><span class="chev">${ic('chev',20)}</span></button>
    <button class="row" onclick="A.back();A.print('${id}')"><span style="color:var(--pri)">${ic('print')}</span><div class="grow">Imprimir</div><span class="chev">${ic('chev',20)}</span></button>`);},
   zap(id){const s=DB.sales.find(x=>x.id===id),c=cli(s.clientId);
     let t=`*Estoque da Valéria*\nComprovante de venda - ${fDT(s.date)}\n\n`+s.items.map(i=>`${i.qty}x ${i.name} - ${brl(i.price*i.qty)}${i.disc?` (desconto -${brl(i.disc)})`:''}`).join('\n');
@@ -1425,10 +1536,18 @@ const A={
     formModal('Período',`<label class="fld"><span>Data de início</span><input type="date" id="pf" value="${d0}"></label><label class="fld"><span>Data de término</span><input type="date" id="pt" value="${d1}"></label>`,
      ()=>{top.from=$('#pf').value;top.to=$('#pt').value;closeModal();render();},`<button class="lnk" onclick="A.back();A.periodClear()">Limpar filtro</button>`);},
   periodClear(){const top=screens[screens.length-1].p;delete top.from;delete top.to;render();},
-  extrato(id){const c=cli(id),s=saldo(id);
-    const mv=DB.moves.filter(m=>m.clientId===id).sort((a,b)=>b.date-a.date).slice(0,10);
-    let t=`Olá, ${c.name.split(' ')[0]}! Aqui é do *Estoque da Valéria* 💕\n\nTotal da sua conta: *${brl(s)}*${(c.due||c.dueType==='util')?`\nVencimento: ${dueLong(c)}`:''}\n\nÚltimas movimentações:\n`+mv.map(m=>`${p2(new Date(m.date).getDate())}/${p2(new Date(m.date).getMonth()+1)} - ${isAdj(m)?mvLabel(m):m.type==='venda'?'Compra':'Pagamento'} ${brl(m.amount)}`).join('\n')+`\n\nQualquer dúvida é só chamar!`;
-    openLink(`https://wa.me/55${onlyDigits(c.phone)}?text=${encodeURIComponent(t)}`,'_blank');},
+  repDate(k,v,f,t){if(!v||v<'2000')return;const d={repFrom:f,repTo:t,[k]:v};if(d.repFrom>d.repTo){if(k==='repFrom')d.repTo=v;else d.repFrom=v;}Object.assign(ui,d,{rep:'per'});render();},
+  async envImg(){const E=ENV;if(!E)return;
+    try{if(navigator.canShare&&navigator.canShare({files:[E.file]})){await navigator.share({files:[E.file]});return;}}catch(e){if(e.name==='AbortError')return;}
+    /* aparelho sem compartilhamento de arquivo: copia (ou baixa) a imagem e abre o WhatsApp */
+    let ok=false;try{await navigator.clipboard.write([new ClipboardItem({'image/png':E.file})]);ok=true;}catch(e){A.envSave(true);}
+    toast(ok?'Imagem copiada. Escolha o contato e cole na conversa':'Imagem salva. Escolha o contato e anexe na conversa');openLink('https://web.whatsapp.com/');},
+  envSave(q){if(!ENV)return;const a=document.createElement('a');a.href=ENV.url;a.download=ENV.nm;document.body.appendChild(a);a.click();a.remove();if(!q)toast('Imagem salva');},
+  extrato(id){const c=cli(id),F=faturaData(id),l=p=>`• ${parcTit(p)} ${parcOrig(p)}\n   ${p.st==='atrasada'?'venceu':'vence'} ${fShort(p.due)}: *${brl(p.rest)}*`;
+    let t=`Olá, ${c.name}! Aqui é do *Estoque da Valéria* 💕\n\n`;
+    if(F.total<=0)t+=F.total<0?`Você tem *${brl(-F.total)}* de crédito na loja.`:'Sua conta está em dia, nenhum valor em aberto.';
+    else t+=`${F.titulo}: *${brl(F.valor)}*${F.atr&&!F.soAtraso?` (inclui ${brl(F.atr)} em atraso)`:''}\n${F.agora.map(l).join('\n')}`+F.depois.map(m=>`\n\n${cap1(moName(m.ym))}: *${brl(m.total)}*\n${m.ps.map(l).join('\n')}`).join('')+`\n\nTotal da sua conta: *${brl(F.total)}*`;
+    openLink(`https://wa.me/${c.phone?'55'+onlyDigits(c.phone):''}?text=${encodeURIComponent(t+'\n\nQualquer dúvida é só chamar!')}`);},
   mvDetail(mid){const m=DB.moves.find(x=>x.id===mid);if(!m)return;
     if(m.type==='venda'){const s=m.saleId&&DB.sales.find(x=>x.id===m.saleId);
       if(s)return A.saleDetail(s.id);
